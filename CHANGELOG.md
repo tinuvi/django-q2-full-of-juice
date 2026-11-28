@@ -4,7 +4,7 @@ All notable changes to this project will be documented in this file.
 The format is based on [Keep a Changelog](https://keepachangelog.com/en/1.0.0/),
 and this project adheres to [Semantic Versioning](https://semver.org/spec/v2.0.0.html).
 
-## [0.2.0] (unreleased)
+## [0.2.0](https://github.com/tinuvi/django-q2-full-of-juice/tree/0.2.0) (2026-11-28)
 
 ### Added
 - `exit_on_abnormal_death` setting, off by default. When enabled, the cluster kills its processes and exits with code `70` as soon as a worker, the pusher or the monitor dies abnormally, instead of reincarnating it over queues the dead process may have left locked. A worker dies abnormally when it is gone for any reason other than a timeout or a recycle that ended with exit code `0`; the pusher and the monitor when they end with a non-zero exit code. The stop procedure looks for such deaths too. Meant for clusters restarted by a supervisor.
