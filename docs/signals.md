@@ -38,7 +38,9 @@ mode bypasses the pusher and never re-delivers.
   is executed by a worker and processed by the **worker**. It included the `task`
   dictionary with the result. Note that this signal is **emitted from, and handled
   by, the worker process itself**, not the monitor, unlike the `post_execute`
-  signal below. The receiver also receives an `exc_info` keyword argument:
+  signal below. The worker has [handover_timeout](configure.md#handover_timeout)
+  seconds (60 by default) to run these receivers and hand the result over; the
+  timeout of the task does not cover them. The receiver also receives an `exc_info` keyword argument:
   `None` when the task succeeded, or a `(type, value, traceback)` triple
   mirroring `sys.exc_info()` when it raised. This lets observability tooling
   (e.g. OpenTelemetry's `span.record_exception`, Sentry's

@@ -128,6 +128,22 @@ class Conf:
     # Guard loop sleep in seconds. Should be between 0 and 60 seconds.
     GUARD_CYCLE = conf.get("guard_cycle", 0.5)
 
+    # Exit the whole cluster with a non-zero code when a worker, the pusher or the
+    # monitor dies abnormally, instead of reincarnating it over queues the dead
+    # process may have left unusable. Meant for a supervisor that restarts the cluster.
+    EXIT_ON_ABNORMAL_DEATH = conf.get("exit_on_abnormal_death", False)
+
+    # Exit code of the cluster after an abnormal death (EX_SOFTWARE)
+    ABNORMAL_DEATH_EXIT_CODE = 70
+
+    # Upper bound, in seconds, between detecting an abnormal death and the exit of
+    # the sentinel. Covers logging, killing and reaping the children and flushing logs.
+    ABNORMAL_DEATH_EXIT_TIMEOUT = 10
+
+    # Seconds a worker may take to hand over a result, receivers of
+    # post_execute_in_worker included, before the sentinel stops it
+    HANDOVER_TIMEOUT = conf.get("handover_timeout", 60)
+
     # Disable the scheduler
     SCHEDULER = conf.get("scheduler", True)
 

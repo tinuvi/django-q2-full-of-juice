@@ -4,6 +4,26 @@ All notable changes to this project will be documented in this file.
 The format is based on [Keep a Changelog](https://keepachangelog.com/en/1.0.0/),
 and this project adheres to [Semantic Versioning](https://semver.org/spec/v2.0.0.html).
 
+## [0.2.0](https://github.com/tinuvi/django-q2-full-of-juice/tree/0.2.0) (2026-11-28)
+
+### Added
+- `exit_on_abnormal_death` setting, off by default. When enabled, the cluster kills its processes and exits with code `70` as soon as a worker, the pusher or the monitor dies abnormally, instead of reincarnating it over queues the dead process may have left locked. A worker dies abnormally when it is gone for any reason other than a timeout or a recycle that ended with exit code `0`; the pusher and the monitor when they end with a non-zero exit code. The stop procedure looks for such deaths too. Meant for clusters restarted by a supervisor.
+- `handover_timeout` setting, `60` seconds by default: how long a worker may take to hand over a result, receivers of `post_execute_in_worker` included, before the sentinel stops and replaces it.
+- `Cluster.wait()`, which blocks until the sentinel exits and returns the exit code the hosting process should end with.
+
+### Changed
+- With `exit_on_abnormal_death` enabled, `manage.py qcluster` waits for the cluster and exits with `0` after `SIGTERM` or `SIGINT`, `70` after an abnormal death, or the exit code of the sentinel when it ended on its own. The exit code is unchanged while the setting is off.
+- The `CRITICAL` lines logged when a worker, the pusher or the monitor dies now carry the exit code of the process and the name of the signal that killed it, e.g. `reincarnated worker Process-1 after death (exit code -9, SIGKILL)`.
+- A worker that ends with a non-zero exit code while recycling is now logged as `CRITICAL` `reincarnated worker ... after death while recycling (exit code N)` instead of `INFO` `recycled worker ...`. One that ends with a non-zero exit code on its own after its task timed out is logged as `... after death (exit code N)` instead of `... after timeout`.
+- A worker stuck while handing over a result, e.g. inside a `post_execute_in_worker` receiver that never returns, is stopped and replaced after `handover_timeout` seconds. Before, it blocked the sentinel for as long as it stayed there.
+- The sentinel waits for a worker it stops on timeout to be gone, and kills it if `SIGTERM` did not end it within a second.
+
+### Fixed
+- The sentinel no longer freezes when a worker is killed while it holds its timer lock. It used to wait for that lock forever, which stopped the guard loop and the cluster status updates.
+- A worker stopped on timeout can no longer leave the result queue locked. It could be terminated in the middle of writing its result, after which no result was ever saved again. The sentinel now holds the write lock of the result queue while it stops a worker.
+- `Cluster.start()`, and with it `manage.py qcluster`, no longer hangs forever when the sentinel ends before the cluster is up, e.g. because the broker can not be reached. The command then exits with the exit code of the sentinel, whatever `exit_on_abnormal_death` is set to.
+- `SIGTERM` or `SIGINT` received while the cluster is still starting no longer makes `Cluster.start()` fail with an `AttributeError`: the cluster stops and `manage.py qcluster` exits with `0`.
+
 ## [0.1.0](https://github.com/tinuvi/django-q2-full-of-juice/tree/0.1.0) (2026-05-20)
 
 First release of the **django-q2-full-of-juice** fork. Versioning restarts at `0.1.0` to signal a clean break from the upstream `django-q2` line; the import path (`django_q`) is unchanged.
