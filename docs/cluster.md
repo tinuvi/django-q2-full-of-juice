@@ -98,6 +98,7 @@ The cluster has an internal sentinel that checks the health of all the processes
 Because of the multiprocessing daemonic nature of the cluster, it is impossible for a process manager to determine the clusters health and resource usage.
 
 There is one failure the sentinel can not recover from: a process killed while it holds the lock of an internal queue. See [abnormal deaths](architecture.md#abnormal_deaths).
+The `qcluster` command exits with a non-zero code when the cluster can not start, e.g. because the broker can not be reached.
 If a process manager or a container runtime restarts your cluster, enable [exit_on_abnormal_death](configure.md#exit_on_abnormal_death) so the cluster exits with a non-zero code in that case instead of staying up without processing tasks.
 
 An example `circus.ini`

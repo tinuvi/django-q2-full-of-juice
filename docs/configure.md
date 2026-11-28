@@ -195,7 +195,9 @@ With this option enabled the `qcluster` command reports how the cluster ended:
 |---|---|
 | Stopped by `SIGTERM` or `SIGINT`, even when the signal also reached the sentinel | `0` |
 | Abnormal death of a worker, the pusher or the monitor | `70` |
-| The sentinel itself ended without being asked to, including a sentinel that could not start | Its exit code, or `128` plus the signal number when a signal killed it |
+| The sentinel itself ended without being asked to | Its exit code, or `128` plus the signal number when a signal killed it |
+
+A cluster that can not start, e.g. because the broker can not be reached, makes the command exit with the exit code of the sentinel whether this option is enabled or not.
 
 !!! note
     When the sentinel itself is killed, the command exits but nobody is left to stop the workers, the pusher and the monitor. They keep running until whatever supervises the cluster removes them, as a container runtime or a systemd control group does.

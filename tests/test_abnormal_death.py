@@ -858,6 +858,29 @@ class QclusterCommandTests(SimpleTestCase):
 
         cluster_class.return_value.wait.assert_called_once_with()
 
+    def test_exits_with_the_exit_code_of_a_cluster_that_could_not_start(self):
+        cases = (
+            # setting, exit code reported by the cluster, exit code of the command
+            (False, 1, 1),
+            (True, 1, 1),
+            (False, 137, 137),
+            (False, 0, 1),
+        )
+        for enabled, reported, expected in cases:
+            with (
+                self.subTest(enabled=enabled, reported=reported),
+                mock.patch.object(Conf, "EXIT_ON_ABNORMAL_DEATH", enabled),
+                mock.patch(QCLUSTER_COMMAND_CLUSTER) as cluster_class,
+            ):
+                cluster_class.return_value.is_running = False
+                cluster_class.return_value.wait.return_value = reported
+
+                with self.assertRaises(SystemExit) as raised:
+                    call_command("qcluster", run_once=True)
+
+                self.assertEqual(raised.exception.code, expected)
+                cluster_class.return_value.stop.assert_not_called()
+
     def test_does_not_wait_for_the_cluster_when_disabled(self):
         with mock.patch(QCLUSTER_COMMAND_CLUSTER) as cluster_class:
             call_command("qcluster")
@@ -1513,7 +1536,7 @@ class QclusterCommandExitCodeTests(RealClusterTestCase):
         self.assert_exits_in_time(runner, 0)
         self.assert_all_gone(stat)
 
-    def test_exits_with_1_when_the_sentinel_ends_before_it_is_up(self):
+    def assert_exits_with_1_when_the_sentinel_ends_before_it_is_up(self):
         patcher = mock.patch.object(
             type(self.broker), "ping", side_effect=ConnectionError("unreachable")
         )
@@ -1524,6 +1547,14 @@ class QclusterCommandExitCodeTests(RealClusterTestCase):
         self.pids.add(runner.pid)
 
         self.assert_exits_in_time(runner, 1)
+        self.assertIn("could not start, its sentinel ended (exit code 1)", self.logs())
+
+    def test_exits_with_1_when_the_sentinel_ends_before_it_is_up(self):
+        self.assert_exits_with_1_when_the_sentinel_ends_before_it_is_up()
+
+    def test_exits_with_1_when_the_sentinel_ends_before_it_is_up_while_disabled(self):
+        self.patch_conf(EXIT_ON_ABNORMAL_DEATH=False)
+        self.assert_exits_with_1_when_the_sentinel_ends_before_it_is_up()
 
     def test_exits_with_0_on_sigterm_and_stops_the_cluster_gracefully(self):
         runner = self.start_qcluster_command()

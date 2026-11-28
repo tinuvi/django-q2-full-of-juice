@@ -37,6 +37,9 @@ class Command(BaseCommand):
 
         q = Cluster()
         q.start()
+        if not q.is_running:
+            # the sentinel ended before the cluster was up: that is never a success
+            sys.exit(q.wait() or 1)
         if options.get("run_once", False):
             q.stop()
         elif Conf.EXIT_ON_ABNORMAL_DEATH:
