@@ -46,13 +46,47 @@ In case the task was part of a chain, the next task is queued.
 
 The sentinel spawns all process and then checks the health of all
 workers, including the pusher and the monitor. This includes checking timers on each worker for timeouts.
-In case of a sudden death or timeout, it will reincarnate the failing processes. When a stop signal is received, the sentinel will halt the
+In case of a sudden death or timeout, it will reincarnate the failing processes. See [abnormal deaths](#abnormal_deaths) for the deaths it can not recover from. When a stop signal is received, the sentinel will halt the
 pusher and instruct the workers and monitor to finish the remaining items. See [stop_procedure](#stop_procedure)
 
 ## Timeouts
 
 Before each task execution the worker sets a countdown timer on the sentinel and resets it again after execution.
 Meanwhile the sentinel checks if the timers don't reach zero, in which case it will terminate the worker and reincarnate a new one.
+
+<a id="abnormal_deaths"></a>
+## Abnormal deaths
+
+The task queue and the result queue are pipes shared by several processes, each guarded by a lock.
+A worker waiting for a task holds the read lock of the task queue, and the monitor waiting for a result holds the read lock of the result queue.
+A process that writes to a queue holds its write lock while the bytes go out.
+
+A process that is killed by a signal never releases the lock it holds. When that happens the sentinel sees the death and spawns a replacement, but the replacement waits on that lock forever:
+
+- After a worker is killed while it waits for a task, no worker ever receives a task again.
+- After the monitor is killed while it waits for a result, results are never saved or acknowledged. Brokers with delivery receipts then hand the same tasks out again and again.
+- After a process is killed in the middle of a write, nothing else can be written to that queue.
+
+In all three cases the sentinel is still alive and keeps saving the cluster status, so nothing tells the cluster apart from a healthy one. The [stop procedure](#stop_procedure) hangs too, because it waits for the workers to read their poison pills.
+
+A death is harmless when the process held no queue lock. This is the case for a worker killed in the middle of a task, and for any process that ends through a Python exception or a regular exit.
+The sentinel can not tell which locks a dead process held, so it treats these deaths alike:
+
+- A worker died abnormally when it is gone for any reason other than a timeout or a recycle that ended with exit code `0`.
+- The pusher or the monitor died abnormally when it ended with a non-zero exit code.
+
+By default the sentinel reincarnates the process and logs a `CRITICAL` line with its exit code and signal.
+With [exit_on_abnormal_death](configure.md#exit_on_abnormal_death) it stops the whole cluster with a non-zero exit code instead, so a supervisor can restart it on fresh queues.
+
+!!! warning
+    Without `exit_on_abnormal_death`, a cluster whose queue got locked this way processes nothing and does not stop on `SIGTERM` either. It has to be killed.
+
+Each worker also shares a timer with the sentinel, guarded by its own lock. The worker holds that lock while it hands a result over, which includes the receivers of the [post_execute_in_worker](signals.md) signal.
+The sentinel never waits for it. A worker that died holding the lock is reincarnated like any other dead worker.
+A living worker that keeps the lock for more than 60 seconds is stuck in a place its [timeout](configure.md#timeout) does not cover. The sentinel logs a `CRITICAL` line, kills it and treats it as an abnormal death, since the worker may have been writing its result.
+
+!!! note
+    One case is not covered. A worker that timed out is terminated by the sentinel. If the result queue is backed up at that moment, the worker may still be writing an earlier result and the write lock of the result queue stays held.
 
 ## Scheduler
 

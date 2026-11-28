@@ -161,6 +161,47 @@ The above `save_limit` for successful tasks can be fine tuned per task type usin
 
 Guard loop sleep in seconds, must be greater than 0 and less than 60.
 
+<a id="exit_on_abnormal_death"></a>
+## exit_on_abnormal_death
+
+When set to `True`, the cluster stops with exit code `70` as soon as a worker, the pusher or the monitor dies abnormally, instead of reincarnating it. Defaults to `False`.
+
+A process that is killed while it reads from or writes to one of the internal queues leaves that queue locked for good.
+Its replacement then waits on the lock forever while the cluster keeps reporting a healthy status. See [abnormal deaths](architecture.md#abnormal_deaths) for the details.
+Exiting hands the problem to whatever restarts the cluster, which then starts over with fresh queues.
+
+!!! warning
+    Enable it only when something restarts the cluster after a non-zero exit code: a Kubernetes `restartPolicy`, a systemd unit with `Restart=on-failure`, a Docker restart policy or a process manager. Without it the cluster just stays down.
+
+What counts as an abnormal death:
+
+| Process | Abnormal death |
+|---|---|
+| Worker | Any death other than a [timeout](#timeout) or a [recycle](#recycle) that ended with exit code `0`. This includes a worker the sentinel had to kill for [keeping its timer lock](architecture.md#abnormal_deaths). |
+| Pusher, monitor | A death with a non-zero exit code. A pusher that leaves after a broker error ends with exit code `0` and is still reincarnated. |
+
+What happens then:
+
+- The sentinel logs a `CRITICAL` line with the exit code of the dead process and, if it was killed by a signal, the name of that signal.
+- Every other process of the cluster is killed with `SIGKILL`. The [stop procedure](architecture.md#stop_procedure) is skipped because it needs the same queues.
+- The sentinel exits within 10 seconds of noticing the death, and `python manage.py qcluster` exits with code `70`.
+
+Tasks that were running in other workers are killed with them. Brokers with delivery receipts hand them out again after [retry](#retry) seconds. The Redis broker has no receipts, so those tasks are lost, as with any other crash of the cluster.
+
+With this option enabled the `qcluster` command reports how the cluster ended:
+
+| Situation | Exit code |
+|---|---|
+| Stopped by `SIGTERM` or `SIGINT`, even when the signal also reached the sentinel | `0` |
+| Abnormal death of a worker, the pusher or the monitor | `70` |
+| The sentinel itself ended without being asked to | Its exit code, or `128` plus the signal number when a signal killed it |
+
+!!! note
+    When the sentinel itself is killed, the command exits but nobody is left to stop the workers, the pusher and the monitor. They keep running until whatever supervises the cluster removes them, as a container runtime or a systemd control group does.
+
+!!! tip
+    A worker that ends with a non-zero exit code while it [recycles](#recycle) counts as an abnormal death. Before enabling this option, look for `after death while recycling` in the logs of a cluster that runs without it. Each of those lines would become a restart of the cluster.
+
 <a id="sync"></a>
 ## sync
 

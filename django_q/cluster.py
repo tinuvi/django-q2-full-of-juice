@@ -1,10 +1,14 @@
 # Standard
+import contextlib
+import logging
 import os
 import signal
 import socket
+import sys
+import threading
 import uuid
 from multiprocessing import Event, Process, Value, current_process
-from time import sleep
+from time import monotonic, sleep
 
 # Django
 from django import core, db
@@ -38,6 +42,60 @@ from django_q.scheduler import scheduler
 from django_q.status import Stat, Status
 from django_q.worker import worker
 
+# How a worker left the pool
+WORKER_TIMEOUT = "timeout"
+WORKER_RECYCLE = "recycle"
+WORKER_DEATH = "death"
+
+# Seconds `Cluster.wait` gives its own signal handler to report a requested stop
+# after the sentinel was terminated by a signal
+STOP_REQUEST_GRACE = 0.5
+
+# Seconds the guard waits for a worker's timer lock before moving on
+TIMER_LOCK_ACQUIRE_TIMEOUT = 0.1
+
+
+def describe_exit(process) -> str:
+    """
+    Describes how a finished process ended: its exit code and, when it was killed
+    by a signal, the name of that signal.
+    """
+    exitcode = process.exitcode
+    if exitcode is None:
+        return "exit code unknown"
+    if exitcode < 0:
+        signal_name = Conf.SIGNAL_NAMES.get(-exitcode, "UNKNOWN")
+        return f"exit code {exitcode}, {signal_name}"
+    return f"exit code {exitcode}"
+
+
+def kill_processes(processes, timeout: float):
+    """
+    Sends SIGKILL to the processes and reaps them, waiting at most `timeout`
+    seconds in total. Never touches the queues, so it works when one of the
+    processes is stuck on a queue lock.
+    """
+    # nothing here may raise: the callers are already handling a failure
+    for process in processes:
+        with contextlib.suppress(Exception):
+            process.kill()
+    deadline = monotonic() + timeout
+    for process in processes:
+        with contextlib.suppress(Exception):
+            process.join(max(0.0, deadline - monotonic()))
+
+
+def flush_output():
+    """
+    Flushes the log handlers and the standard streams. `os._exit` skips all of
+    them, so whoever calls it has to flush first.
+    """
+    with contextlib.suppress(Exception):
+        logging.shutdown()
+    for stream in (sys.stdout, sys.stderr):
+        with contextlib.suppress(Exception):
+            stream.flush()
+
 
 class Cluster:
     def __init__(self, broker: Broker = None):
@@ -51,6 +109,7 @@ class Cluster:
         self.cluster_id = uuid.uuid4()
         self.host = socket.gethostname()
         self.timeout = None
+        self.stop_requested = False
         signal.signal(signal.SIGTERM, self.sig_handler)
         signal.signal(signal.SIGINT, self.sig_handler)
 
@@ -78,6 +137,7 @@ class Cluster:
         return self.pid
 
     def stop(self) -> bool:
+        self.stop_requested = True
         if not self.sentinel.is_alive():
             return False
         logger.info(_("Q Cluster %(name)s stopping.") % {"name": self.name})
@@ -97,6 +157,42 @@ class Cluster:
             }
         )
         self.stop()
+
+    def wait(self) -> int:
+        """
+        Blocks until the sentinel exits.
+        :return: the exit code the hosting process should end with. 0 after a
+        requested stop, even if the sentinel was terminated by the same signal.
+        Otherwise the exit code of the sentinel, with a death by signal mapped
+        to 128 + signal number.
+        """
+        sentinel = self.sentinel
+        while sentinel.is_alive():
+            # short joins so a stop requested from the signal handler, which also
+            # joins the sentinel, never leaves this call waiting on a reaped child
+            sentinel.join(0.5)
+        if sentinel.exitcode == 0 or self._stop_was_requested():
+            return 0
+        exit_code = sentinel.exitcode
+        if exit_code < 0:
+            exit_code = 128 - exit_code
+        logger.critical(
+            _(
+                "Q Cluster %(name)s sentinel ended unexpectedly (%(exit)s), "
+                "exiting with code %(code)s"
+            ),
+            {"name": self.name, "exit": describe_exit(sentinel), "code": exit_code},
+        )
+        return exit_code
+
+    def _stop_was_requested(self) -> bool:
+        # A supervisor that signals every process of the cluster may reach the
+        # sentinel just before this one: give the signal handler a moment to run.
+        if self.sentinel.exitcode == -signal.SIGTERM:
+            deadline = monotonic() + STOP_REQUEST_GRACE
+            while not self.stop_requested and monotonic() < deadline:
+                sleep(0.05)
+        return self.stop_requested
 
     @property
     def stat(self) -> Status:
@@ -195,6 +291,8 @@ class Sentinel:
         if target == worker:
             p.daemon = Conf.DAEMONIZE_WORKERS
             p.timer = args[2]
+            p.timer_lock_wait_start = None
+            p.timer_lock_expired = False
             self.pool.append(p)
         p.start()
         return p
@@ -219,18 +317,27 @@ class Sentinel:
         if not Conf.SYNC:
             db.connections.close_all()
         if process == self.monitor:
+            self.exit_on_abnormal_death("monitor", process, process.exitcode != 0)
             self.monitor = self.spawn_monitor()
             logger.critical(
-                _("reincarnated monitor %(name)s after sudden death")
-                % {"name": process.name}
+                _("reincarnated monitor %(name)s after sudden death (%(exit)s)"),
+                {"name": process.name, "exit": describe_exit(process)},
             )
         elif process == self.pusher:
+            self.exit_on_abnormal_death("pusher", process, process.exitcode != 0)
             self.pusher = self.spawn_pusher()
             logger.critical(
-                _("reincarnated pusher %(name)s after sudden death")
-                % {"name": process.name}
+                _("reincarnated pusher %(name)s after sudden death (%(exit)s)"),
+                {"name": process.name, "exit": describe_exit(process)},
             )
         else:
+            reason = self.worker_exit_reason(process)
+            # a recycling worker that did not end cleanly is an abnormal death too
+            recycling = int(process.timer.get_obj().value) == -2
+            self.exit_on_abnormal_death(
+                "worker", process, reason == WORKER_DEATH, recycling
+            )
+
             # check if prometheus is proper configurated
             prometheus_path = os.getenv(
                 "PROMETHEUS_MULTIPROC_DIR", os.getenv("prometheus_multiproc_dir")
@@ -241,7 +348,7 @@ class Sentinel:
 
             self.pool.remove(process)
             self.spawn_worker()
-            if process.timer.value == 0:
+            if reason == WORKER_TIMEOUT:
                 # only need to terminate on timeout, otherwise we risk destabilizing
                 # the queues
                 task_name = ""
@@ -266,15 +373,87 @@ class Sentinel:
                         "name": process.name
                     }
                 logger.critical(msg)
-            elif int(process.timer.value) == -2:
+            elif reason == WORKER_RECYCLE:
                 logger.info(_("recycled worker %(name)s") % {"name": process.name})
+            elif recycling:
+                logger.critical(
+                    _(
+                        "reincarnated worker %(name)s after death while recycling "
+                        "(%(exit)s)"
+                    ),
+                    {"name": process.name, "exit": describe_exit(process)},
+                )
             else:
                 logger.critical(
-                    _("reincarnated worker %(name)s after death")
-                    % {"name": process.name}
+                    _("reincarnated worker %(name)s after death (%(exit)s)"),
+                    {"name": process.name, "exit": describe_exit(process)},
                 )
 
         self.reincarnations += 1
+
+    @staticmethod
+    def worker_exit_reason(process) -> str:
+        """
+        Tells why a worker has to leave the pool. A worker that ended on its own
+        did so cleanly only when it exited with code 0 after flagging a timeout
+        (timer 0) or a recycle (timer -2). Anything else is an abnormal death.
+        """
+        # read without the lock: a dead worker may have died holding it
+        timer_value = process.timer.get_obj().value
+        if process.timer_lock_expired:
+            return WORKER_DEATH
+        if process.is_alive():
+            # the guard only hands over a living worker when its timer ran out
+            return WORKER_TIMEOUT
+        if process.exitcode == 0 and timer_value == 0:
+            return WORKER_TIMEOUT
+        if process.exitcode == 0 and int(timer_value) == -2:
+            return WORKER_RECYCLE
+        return WORKER_DEATH
+
+    def exit_on_abnormal_death(self, role, process, abnormal, recycling=False):
+        """
+        Ends the whole cluster with a non-zero exit code when `process` died
+        abnormally and `exit_on_abnormal_death` is enabled. Returns otherwise.
+
+        A process killed while reading or writing one of the queues leaves the
+        lock of that queue held forever, so its replacement would never consume.
+        Exiting lets an external supervisor restart the cluster on fresh queues.
+        The graceful stop is not an option here: it needs those same queues.
+        """
+        if not abnormal or not Conf.EXIT_ON_ABNORMAL_DEATH:
+            return
+        exit_code = Conf.ABNORMAL_DEATH_EXIT_CODE
+        children = [p for p in (*self.pool, self.monitor, self.pusher) if p is not None]
+
+        def force_exit():
+            # the regular path below got stuck, e.g. on a log handler that blocks
+            kill_processes(children, 0)
+            os._exit(exit_code)
+
+        watchdog = threading.Timer(Conf.ABNORMAL_DEATH_EXIT_TIMEOUT, force_exit)
+        watchdog.daemon = True
+        watchdog.start()
+        with contextlib.suppress(Exception):
+            logger.critical(
+                _(
+                    "%(role)s %(name)s died%(context)s (%(exit)s), stopping the "
+                    "cluster with exit code %(code)s because exit_on_abnormal_death "
+                    "is enabled"
+                ),
+                {
+                    "role": role,
+                    "name": process.name,
+                    "context": " while recycling" if recycling else "",
+                    "exit": describe_exit(process),
+                    "code": exit_code,
+                },
+            )
+        kill_processes(children, Conf.ABNORMAL_DEATH_EXIT_TIMEOUT / 2)
+        # the line above is what explains the exit, make sure it gets out
+        flush_output()
+        watchdog.cancel()
+        os._exit(exit_code)
 
     def spawn_cluster(self):
         self.pool = []
@@ -315,15 +494,8 @@ class Sentinel:
         # Guard loop. Runs at least once
         while not self.stop_event.is_set() or not counter:
             # Check Workers
-            for p in self.pool:
-                with p.timer.get_lock():
-                    # Are you alive?
-                    if not p.is_alive() or p.timer.value == 0:
-                        self.reincarnate(p)
-                        continue
-                    # Decrement timer if work is being done
-                    if p.timer.value > 0:
-                        p.timer.value -= cycle
+            for p in list(self.pool):
+                self.check_worker(p, cycle)
             # Check Monitor
             if not self.monitor.is_alive():
                 self.reincarnate(self.monitor)
@@ -339,6 +511,56 @@ class Sentinel:
             Stat(self).save()
             sleep(cycle)
         self.stop()
+
+    def check_worker(self, process, cycle):
+        """
+        Reincarnates the worker when it died or timed out, otherwise counts down
+        its timer. Never blocks on the timer lock: a worker killed while holding
+        it would otherwise freeze the guard loop for good.
+        """
+        # Are you alive?
+        if not process.is_alive():
+            self.reincarnate(process)
+            return
+        lock = process.timer.get_lock()
+        if not lock.acquire(timeout=min(cycle, TIMER_LOCK_ACQUIRE_TIMEOUT)):
+            self.check_timer_lock_holder(process)
+            return
+        try:
+            process.timer_lock_wait_start = None
+            if process.timer.value == 0:
+                self.reincarnate(process)
+            # Decrement timer if work is being done
+            elif process.timer.value > 0:
+                process.timer.value -= cycle
+        finally:
+            lock.release()
+
+    def check_timer_lock_holder(self, process):
+        """
+        Handles a living worker whose timer lock could not be acquired. The worker
+        keeps that lock while it hands over a result, including the receivers of
+        `post_execute_in_worker`, and its timeout can not be counted down in the
+        meantime. One that keeps it longer than `Conf.TIMER_LOCK_TIMEOUT` is stuck:
+        it is killed and treated as an abnormal death, because it may have been
+        writing its result to the result queue.
+        """
+        now = monotonic()
+        if process.timer_lock_wait_start is None:
+            process.timer_lock_wait_start = now
+            return
+        if now - process.timer_lock_wait_start < Conf.TIMER_LOCK_TIMEOUT:
+            return
+        logger.critical(
+            _(
+                "worker %(name)s kept its timer lock for more than %(seconds)s "
+                "seconds while handing over a result, killing it"
+            ),
+            {"name": process.name, "seconds": Conf.TIMER_LOCK_TIMEOUT},
+        )
+        kill_processes([process], Conf.ABNORMAL_DEATH_EXIT_TIMEOUT / 2)
+        process.timer_lock_expired = True
+        self.reincarnate(process)
 
     def stop(self):
         Stat(self).save()

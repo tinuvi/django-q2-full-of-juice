@@ -97,6 +97,9 @@ While you certainly can run a Django Q2 with a process manager like [Supervisor]
 The cluster has an internal sentinel that checks the health of all the processes and recycles or reincarnates according to your settings or in case of unexpected crashes.
 Because of the multiprocessing daemonic nature of the cluster, it is impossible for a process manager to determine the clusters health and resource usage.
 
+There is one failure the sentinel can not recover from: a process killed while it holds the lock of an internal queue. See [abnormal deaths](architecture.md#abnormal_deaths).
+If a process manager or a container runtime restarts your cluster, enable [exit_on_abnormal_death](configure.md#exit_on_abnormal_death) so the cluster exits with a non-zero code in that case instead of staying up without processing tasks.
+
 An example `circus.ini`
 
 ```ini
@@ -136,6 +139,7 @@ Supervisor's `stopasgroup` will ensure that the single process doesn't leave orp
 | `start` | Spawns a cluster and then returns |
 | `stop` | Initiates [stop procedure](architecture.md#stop_procedure) and waits for it to finish. |
 | `stat` | returns a `Stat` object with the current cluster status. |
+| `wait` | Blocks until the [sentinel](architecture.md#sentinel) exits and returns the exit code the hosting process should end with: `0` after a requested stop, otherwise the exit code of the sentinel (`128` plus the signal number when a signal killed it). |
 
 **Attributes**
 

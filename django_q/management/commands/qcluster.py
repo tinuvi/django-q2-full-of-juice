@@ -1,9 +1,11 @@
 import os
+import sys
 
 from django.core.management.base import BaseCommand
 from django.utils.translation import gettext as _
 
 from django_q.cluster import Cluster
+from django_q.conf import Conf
 
 
 class Command(BaseCommand):
@@ -37,3 +39,8 @@ class Command(BaseCommand):
         q.start()
         if options.get("run_once", False):
             q.stop()
+        elif Conf.EXIT_ON_ABNORMAL_DEATH:
+            # keep the exit code of the cluster visible to whoever supervises it
+            exit_code = q.wait()
+            if exit_code:
+                sys.exit(exit_code)

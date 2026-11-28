@@ -1,4 +1,9 @@
+import os
+import signal
+from multiprocessing.util import Finalize
 from time import sleep
+
+from django.core.cache import cache
 
 
 class TaskError(Exception):
@@ -56,3 +61,26 @@ def result(obj):
 
 def raise_exception():
     raise TaskError("this is an exception!")
+
+
+def set_cache_marker(key):
+    """Leaves a mark another process can read, to tell that the task ran."""
+    cache.set(key, True, 300)
+
+
+def exit_nonzero_at_shutdown(code):
+    """Makes the worker that runs it end with `code` once it shuts down cleanly."""
+    # runs after the queue finalizers, so the result is already handed over
+    Finalize(None, os._exit, args=(code,), exitpriority=-100)
+
+
+def sleep_ignoring_alarm(seconds):
+    """Sleeps past its own timeout, so only the sentinel can stop the worker."""
+    signal.pthread_sigmask(signal.SIG_BLOCK, {signal.SIGALRM})
+    sleep(seconds)
+
+
+def report_pid_and_sleep(key, seconds):
+    """Tells which worker picked the task up, then keeps that worker busy."""
+    cache.set(key, os.getpid(), 300)
+    sleep(seconds)

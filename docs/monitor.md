@@ -61,6 +61,7 @@ It's normal for the result queue to take slightly longer to clear than the task 
 
 **Reincarnations** shows the amount of processes that have been reincarnated after a recycle, sudden death or timeout.
 If this number is unusually high, you are either suffering from repeated task errors or severe timeouts and you should check your logs for details.
+The log line of each sudden death carries the exit code of the process and the signal that killed it.
 
 ### Up
 

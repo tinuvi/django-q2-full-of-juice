@@ -4,6 +4,21 @@ All notable changes to this project will be documented in this file.
 The format is based on [Keep a Changelog](https://keepachangelog.com/en/1.0.0/),
 and this project adheres to [Semantic Versioning](https://semver.org/spec/v2.0.0.html).
 
+## [0.2.0] (unreleased)
+
+### Added
+- `exit_on_abnormal_death` setting, off by default. When enabled, the cluster kills its processes and exits with code `70` as soon as a worker, the pusher or the monitor dies abnormally, instead of reincarnating it over queues the dead process may have left locked. A worker dies abnormally when it is gone for any reason other than a timeout or a recycle that ended with exit code `0`; the pusher and the monitor when they end with a non-zero exit code. Meant for clusters restarted by a supervisor.
+- `Cluster.wait()`, which blocks until the sentinel exits and returns the exit code the hosting process should end with.
+
+### Changed
+- With `exit_on_abnormal_death` enabled, `manage.py qcluster` waits for the cluster and exits with `0` after `SIGTERM` or `SIGINT`, `70` after an abnormal death, or the exit code of the sentinel when it ended on its own. Nothing changes while the setting is off.
+- The `CRITICAL` lines logged when a worker, the pusher or the monitor dies now carry the exit code of the process and the name of the signal that killed it, e.g. `reincarnated worker Process-1 after death (exit code -9, SIGKILL)`.
+- A worker that ends with a non-zero exit code while recycling is now logged as `CRITICAL` `reincarnated worker ... after death while recycling (exit code N)` instead of `INFO` `recycled worker ...`.
+- A living worker that keeps its timer lock for more than 60 seconds while handing over a result, e.g. inside a `post_execute_in_worker` receiver that never returns, is killed and reincarnated. Before, it blocked the sentinel for as long as it stayed there.
+
+### Fixed
+- The sentinel no longer freezes when a worker is killed while it holds its timer lock. It used to wait for that lock forever, which stopped the guard loop and the cluster status updates.
+
 ## [0.1.0](https://github.com/tinuvi/django-q2-full-of-juice/tree/0.1.0) (2026-05-20)
 
 First release of the **django-q2-full-of-juice** fork. Versioning restarts at `0.1.0` to signal a clean break from the upstream `django-q2` line; the import path (`django_q`) is unchanged.
