@@ -22,6 +22,7 @@ and this project adheres to [Semantic Versioning](https://semver.org/spec/v2.0.0
 - The sentinel no longer freezes when a worker is killed while it holds its timer lock. It used to wait for that lock forever, which stopped the guard loop and the cluster status updates.
 - A worker stopped on timeout can no longer leave the result queue locked. It could be terminated in the middle of writing its result, after which no result was ever saved again. The sentinel now holds the write lock of the result queue while it stops a worker.
 - `Cluster.start()`, and with it `manage.py qcluster`, no longer hangs forever when the sentinel ends before the cluster is up, e.g. because the broker can not be reached. The command then exits with the exit code of the sentinel, whatever `exit_on_abnormal_death` is set to.
+- `SIGTERM` or `SIGINT` received while the cluster is still starting no longer makes `Cluster.start()` fail with an `AttributeError`: the cluster stops and `manage.py qcluster` exits with `0`.
 
 ## [0.1.0](https://github.com/tinuvi/django-q2-full-of-juice/tree/0.1.0) (2026-05-20)
 

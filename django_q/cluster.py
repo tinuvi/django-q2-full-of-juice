@@ -140,11 +140,13 @@ class Cluster:
         )
         self.sentinel.start()
         logger.info(_("Q Cluster %(name)s starting.") % {"name": self.name})
+        # a stop requested from the signal handler clears the events of the cluster
+        start_event = self.start_event
         # a sentinel that ends before it is up, e.g. on an unreachable broker,
         # will never set the event
-        while not self.start_event.is_set() and self.sentinel.is_alive():
+        while not start_event.is_set() and self.sentinel.is_alive():
             sleep(0.1)
-        if not self.start_event.is_set():
+        if not start_event.is_set() and not self.stop_requested:
             logger.critical(
                 _("Q Cluster %(name)s could not start, its sentinel ended (%(exit)s)"),
                 {"name": self.name, "exit": describe_exit(self.sentinel)},

@@ -788,6 +788,40 @@ class ClusterWaitTests(SimpleTestCase):
         self.assertIs(self.cluster.stop_requested, False)
         self.assertEqual(self.cluster.wait(), 1)
 
+    def test_start_survives_a_stop_requested_while_it_waits_for_the_sentinel(self):
+        def stop_from_the_signal_handler(seconds):
+            # the sentinel comes up, then the stop clears the events
+            self.cluster.start_event.set()
+            self.cluster.stop_requested = True
+            self.cluster.start_event = self.cluster.stop_event = None
+
+        with (
+            mock.patch.object(cluster_module, "Process") as process_class,
+            mock.patch.object(
+                cluster_module, "sleep", side_effect=stop_from_the_signal_handler
+            ),
+            self.assertNoLogs(LOGGER_NAME, level="CRITICAL"),
+        ):
+            process_class.return_value.is_alive.return_value = True
+
+            self.cluster.start()
+
+        self.assertFalse(self.cluster.is_running)
+
+    def test_stop_requested_before_the_sentinel_is_up_is_not_a_failed_start(self):
+        def stop_from_the_signal_handler(seconds):
+            self.cluster.stop_requested = True
+            self.cluster.sentinel.is_alive.return_value = False
+
+        with (
+            mock.patch.object(cluster_module, "Process"),
+            mock.patch.object(
+                cluster_module, "sleep", side_effect=stop_from_the_signal_handler
+            ),
+            self.assertNoLogs(LOGGER_NAME, level="CRITICAL"),
+        ):
+            self.cluster.start()
+
     def test_stop_marks_the_request_even_when_the_sentinel_is_gone(self):
         self.assertIs(self.cluster.stop_requested, False)
 
@@ -873,6 +907,7 @@ class QclusterCommandTests(SimpleTestCase):
                 mock.patch(QCLUSTER_COMMAND_CLUSTER) as cluster_class,
             ):
                 cluster_class.return_value.is_running = False
+                cluster_class.return_value.stop_requested = False
                 cluster_class.return_value.wait.return_value = reported
 
                 with self.assertRaises(SystemExit) as raised:
@@ -880,6 +915,20 @@ class QclusterCommandTests(SimpleTestCase):
 
                 self.assertEqual(raised.exception.code, expected)
                 cluster_class.return_value.stop.assert_not_called()
+
+    def test_stop_requested_while_starting_is_a_success(self):
+        for enabled in (False, True):
+            with (
+                self.subTest(enabled=enabled),
+                mock.patch.object(Conf, "EXIT_ON_ABNORMAL_DEATH", enabled),
+                mock.patch(QCLUSTER_COMMAND_CLUSTER) as cluster_class,
+            ):
+                # what a cluster looks like after SIGTERM reached it in start()
+                cluster_class.return_value.is_running = False
+                cluster_class.return_value.stop_requested = True
+                cluster_class.return_value.wait.return_value = 0
+
+                call_command("qcluster")
 
     def test_does_not_wait_for_the_cluster_when_disabled(self):
         with mock.patch(QCLUSTER_COMMAND_CLUSTER) as cluster_class:
