@@ -13,7 +13,7 @@ RUN pip install --upgrade pip && \
     poetry config virtualenvs.create false --local
 
 # --- Install django-q2 (and the dev deps the sample needs) from the workspace source ---
-COPY pyproject.toml poetry.lock LICENSE README.rst ./
+COPY pyproject.toml poetry.lock LICENSE README.md ./
 COPY django_q ./django_q
 
 RUN poetry install --no-root --only main && pip install --no-deps -e .
