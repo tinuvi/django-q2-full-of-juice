@@ -35,15 +35,22 @@ except ModuleNotFoundError:
 
 
 def worker(
-    task_queue: Queue, result_queue: Queue, timer: Value, timeout: int = Conf.TIMEOUT
+    task_queue: Queue,
+    result_queue: Queue,
+    timer: Value,
+    timeout: int = Conf.TIMEOUT,
+    handovers: Value = None,
 ):
     """
     Takes a task from the task queue, tries to execute it and puts the result back in
     the result queue
     :param timeout: number of seconds wait for a worker to finish.
+    :param handovers: counter of the results this worker started to hand over. The
+    sentinel reads it to tell a handover that is stuck from a new one.
     :type task_queue: multiprocessing.Queue
     :type result_queue: multiprocessing.Queue
     :type timer: multiprocessing.Value
+    :type handovers: multiprocessing.Value created with lock=False
     """
     proc_name = current_process().name
     logger.info(
@@ -122,6 +129,8 @@ def worker(
                 )
                 raise
 
+        if handovers is not None:
+            handovers.value += 1
         with timer.get_lock():
             # Process result
             task["result"] = result[0]

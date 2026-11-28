@@ -68,6 +68,7 @@ A process that is killed by a signal never releases the lock it holds. When that
 - After a process is killed in the middle of a write, nothing else can be written to that queue.
 
 In all three cases the sentinel is still alive and keeps saving the cluster status, so nothing tells the cluster apart from a healthy one. The [stop procedure](#stop_procedure) hangs too, because it waits for the workers to read their poison pills.
+With `exit_on_abnormal_death` the stop procedure looks for such a death as well and ends the cluster instead of waiting.
 
 A death is harmless when the process held no queue lock. This is the case for a worker killed in the middle of a task, and for any process that ends through a Python exception or a regular exit.
 The sentinel can not tell which locks a dead process held, so it treats these deaths alike:
@@ -83,10 +84,11 @@ With [exit_on_abnormal_death](configure.md#exit_on_abnormal_death) it stops the 
 
 Each worker also shares a timer with the sentinel, guarded by its own lock. The worker holds that lock while it hands a result over, which includes the receivers of the [post_execute_in_worker](signals.md) signal.
 The sentinel never waits for it. A worker that died holding the lock is reincarnated like any other dead worker.
-A living worker that keeps the lock for more than 60 seconds is stuck in a place its [timeout](configure.md#timeout) does not cover. The sentinel logs a `CRITICAL` line, kills it and treats it as an abnormal death, since the worker may have been writing its result.
+A living worker that stays in the same handover for more than [handover_timeout](configure.md#handover_timeout) seconds is stuck in a place its [timeout](configure.md#timeout) does not cover. The sentinel logs a `CRITICAL` line and stops it.
 
-!!! note
-    One case is not covered. A worker that timed out is terminated by the sentinel. If the result queue is backed up at that moment, the worker may still be writing an earlier result and the write lock of the result queue stays held.
+The sentinel stops a worker itself in two cases: the timeout of its task ran out, or its handover took too long.
+A worker stopped in the middle of writing a result would leave the result queue locked, so the sentinel first takes the write lock of that queue and holds it until the worker is gone. Stopped this way the death is harmless, and the worker is reincarnated as after any timeout.
+If the write lock is not available within 2 seconds, something has been writing for that long, possibly this worker. The sentinel stops it anyway, logs a `CRITICAL` line and treats the death as abnormal.
 
 ## Scheduler
 

@@ -54,6 +54,13 @@ STOP_REQUEST_GRACE = 0.5
 # Seconds the guard waits for a worker's timer lock before moving on
 TIMER_LOCK_ACQUIRE_TIMEOUT = 0.1
 
+# Seconds the sentinel waits for the write lock of the result queue before it
+# stops a worker without it
+RESULT_WRITE_LOCK_TIMEOUT = 2
+
+# Seconds a worker gets to end after SIGTERM before it is killed
+WORKER_TERMINATE_TIMEOUT = 1
+
 
 def describe_exit(process) -> str:
     """
@@ -116,6 +123,7 @@ class Cluster:
     def start(self) -> int:
         if setproctitle:
             setproctitle.setproctitle(f"qcluster {current_process().name} {self.name}")
+        self.stop_requested = False
         # Start Sentinel
         self.stop_event = Event()
         self.start_event = Event()
@@ -132,8 +140,15 @@ class Cluster:
         )
         self.sentinel.start()
         logger.info(_("Q Cluster %(name)s starting.") % {"name": self.name})
-        while not self.start_event.is_set():
+        # a sentinel that ends before it is up, e.g. on an unreachable broker,
+        # will never set the event
+        while not self.start_event.is_set() and self.sentinel.is_alive():
             sleep(0.1)
+        if not self.start_event.is_set():
+            logger.critical(
+                _("Q Cluster %(name)s could not start, its sentinel ended (%(exit)s)"),
+                {"name": self.name, "exit": describe_exit(self.sentinel)},
+            )
         return self.pid
 
     def stop(self) -> bool:
@@ -291,8 +306,11 @@ class Sentinel:
         if target == worker:
             p.daemon = Conf.DAEMONIZE_WORKERS
             p.timer = args[2]
-            p.timer_lock_wait_start = None
-            p.timer_lock_expired = False
+            p.handovers = args[4]
+            p.handover_seen = None
+            p.handover_seen_at = None
+            p.stopped_safely = None
+            p.task_name = ""
             self.pool.append(p)
         p.start()
         return p
@@ -302,7 +320,13 @@ class Sentinel:
 
     def spawn_worker(self):
         self.spawn_process(
-            worker, self.task_queue, self.result_queue, Value("f", -1), self.timeout
+            worker,
+            self.task_queue,
+            self.result_queue,
+            Value("f", -1),
+            self.timeout,
+            # counts the result handovers of the worker, written without a lock
+            Value("L", 0, lock=False),
         )
 
     def spawn_monitor(self) -> Process:
@@ -331,6 +355,9 @@ class Sentinel:
                 {"name": process.name, "exit": describe_exit(process)},
             )
         else:
+            if process.is_alive():
+                # the guard only hands over a living worker when its timer ran out
+                self.stop_worker(process)
             reason = self.worker_exit_reason(process)
             # a recycling worker that did not end cleanly is an abnormal death too
             recycling = int(process.timer.get_obj().value) == -2
@@ -349,25 +376,10 @@ class Sentinel:
             self.pool.remove(process)
             self.spawn_worker()
             if reason == WORKER_TIMEOUT:
-                # only need to terminate on timeout, otherwise we risk destabilizing
-                # the queues
-                task_name = ""
-                if psutil:
-                    try:
-                        process_name = psutil.Process(process.pid).name()
-                        name_splits = process_name.split(" ")
-                        task_name = (
-                            name_splits[3]
-                            if len(name_splits) >= 4 and name_splits[2] == "processing"
-                            else ""
-                        )
-                    except psutil.NoSuchProcess:
-                        pass
-                process.terminate()
-                if task_name:
+                if process.task_name:
                     msg = _(
                         "reincarnated worker %(name)s after timeout while processing task %(task_name)s"
-                    ) % {"name": process.name, "task_name": task_name}
+                    ) % {"name": process.name, "task_name": process.task_name}
                 else:
                     msg = _("reincarnated worker %(name)s after timeout") % {
                         "name": process.name
@@ -394,22 +406,81 @@ class Sentinel:
     @staticmethod
     def worker_exit_reason(process) -> str:
         """
-        Tells why a worker has to leave the pool. A worker that ended on its own
-        did so cleanly only when it exited with code 0 after flagging a timeout
+        Tells why a worker that is gone left the pool. A worker that ended on its
+        own did so cleanly only when it exited with code 0 after flagging a timeout
         (timer 0) or a recycle (timer -2). Anything else is an abnormal death.
         """
+        if process.stopped_safely is not None:
+            # the sentinel stopped it: a timeout, unless the worker may have been
+            # writing to the result queue when it died
+            return WORKER_TIMEOUT if process.stopped_safely else WORKER_DEATH
         # read without the lock: a dead worker may have died holding it
         timer_value = process.timer.get_obj().value
-        if process.timer_lock_expired:
-            return WORKER_DEATH
-        if process.is_alive():
-            # the guard only hands over a living worker when its timer ran out
-            return WORKER_TIMEOUT
         if process.exitcode == 0 and timer_value == 0:
             return WORKER_TIMEOUT
         if process.exitcode == 0 and int(timer_value) == -2:
             return WORKER_RECYCLE
         return WORKER_DEATH
+
+    @staticmethod
+    def task_name_of(process) -> str:
+        """Name of the task a living worker is processing, if it can be told."""
+        if not psutil:
+            return ""
+        try:
+            name_splits = psutil.Process(process.pid).name().split(" ")
+        except psutil.NoSuchProcess:
+            return ""
+        if len(name_splits) >= 4 and name_splits[2] == "processing":
+            return name_splits[3]
+        return ""
+
+    def stop_worker(self, process):
+        """
+        Stops a living worker the sentinel gave up on, either because its timer
+        ran out or because it takes too long to hand over a result.
+
+        The write lock of the result queue is held meanwhile, so the worker can
+        not die in the middle of writing a result and leave that lock held. When
+        the lock is not available in time, the worker is stopped anyway and
+        `stopped_safely` tells that it may have been the one writing.
+        """
+        process.task_name = self.task_name_of(process)
+        # there is no such lock on Windows
+        write_lock = getattr(self.result_queue, "_wlock", None)
+        locked = write_lock is not None and write_lock.acquire(
+            timeout=RESULT_WRITE_LOCK_TIMEOUT
+        )
+        try:
+            process.terminate()
+            process.join(WORKER_TERMINATE_TIMEOUT)
+            if process.is_alive():
+                kill_processes([process], WORKER_TERMINATE_TIMEOUT)
+        finally:
+            if locked:
+                write_lock.release()
+        process.stopped_safely = locked or write_lock is None
+        if not process.stopped_safely:
+            logger.critical(
+                _(
+                    "worker %(name)s was stopped while the result queue had been "
+                    "written to for more than %(seconds)s seconds, it may have "
+                    "been the one writing"
+                ),
+                {"name": process.name, "seconds": RESULT_WRITE_LOCK_TIMEOUT},
+            )
+
+    def exit_on_death_while_stopping(self):
+        """
+        The stop procedure waits on the same queues an abnormal death may have
+        left locked, and nothing else looks at how a process ended once the guard
+        loop is over.
+        """
+        processes = [("pusher", self.pusher), ("monitor", self.monitor)]
+        processes += [("worker", process) for process in self.pool]
+        for role, process in processes:
+            if not process.is_alive():
+                self.exit_on_abnormal_death(role, process, process.exitcode != 0)
 
     def exit_on_abnormal_death(self, role, process, abnormal, recycling=False):
         """
@@ -524,10 +595,10 @@ class Sentinel:
             return
         lock = process.timer.get_lock()
         if not lock.acquire(timeout=min(cycle, TIMER_LOCK_ACQUIRE_TIMEOUT)):
-            self.check_timer_lock_holder(process)
+            self.check_handover(process)
             return
         try:
-            process.timer_lock_wait_start = None
+            process.handover_seen = None
             if process.timer.value == 0:
                 self.reincarnate(process)
             # Decrement timer if work is being done
@@ -536,42 +607,46 @@ class Sentinel:
         finally:
             lock.release()
 
-    def check_timer_lock_holder(self, process):
+    def check_handover(self, process):
         """
         Handles a living worker whose timer lock could not be acquired. The worker
         keeps that lock while it hands over a result, including the receivers of
         `post_execute_in_worker`, and its timeout can not be counted down in the
-        meantime. One that keeps it longer than `Conf.TIMER_LOCK_TIMEOUT` is stuck:
-        it is killed and treated as an abnormal death, because it may have been
-        writing its result to the result queue.
+        meantime. The worker counts its handovers: one that is still the same
+        after `Conf.HANDOVER_TIMEOUT` seconds is stuck, and the worker is stopped.
+        A busy worker that is merely found in another handover each time is not.
         """
+        handover = process.handovers.value
         now = monotonic()
-        if process.timer_lock_wait_start is None:
-            process.timer_lock_wait_start = now
+        if process.handover_seen != handover:
+            process.handover_seen = handover
+            process.handover_seen_at = now
             return
-        if now - process.timer_lock_wait_start < Conf.TIMER_LOCK_TIMEOUT:
+        if now - process.handover_seen_at < Conf.HANDOVER_TIMEOUT:
             return
         logger.critical(
             _(
                 "worker %(name)s kept its timer lock for more than %(seconds)s "
-                "seconds while handing over a result, killing it"
+                "seconds while handing over a result, stopping it"
             ),
-            {"name": process.name, "seconds": Conf.TIMER_LOCK_TIMEOUT},
+            {"name": process.name, "seconds": Conf.HANDOVER_TIMEOUT},
         )
-        kill_processes([process], Conf.ABNORMAL_DEATH_EXIT_TIMEOUT / 2)
-        process.timer_lock_expired = True
+        self.stop_worker(process)
         self.reincarnate(process)
 
     def stop(self):
         Stat(self).save()
         name = current_process().name
         logger.info(_("%(name)s stopping cluster processes") % {"name": name})
+        # a death the guard loop did not get to see
+        self.exit_on_death_while_stopping()
         # Stopping pusher
         self.event_out.set()
         # Wait for it to stop
         while self.pusher.is_alive():
             sleep(0.1)
             Stat(self).save()
+        self.exit_on_death_while_stopping()
         # Put poison pills in the queue
         for __ in range(len(self.pool)):
             self.task_queue.put("STOP")
@@ -580,6 +655,7 @@ class Sentinel:
         self.task_queue.join_thread()
         # Wait for all the workers to exit
         while len(self.pool):
+            self.exit_on_death_while_stopping()
             for p in self.pool:
                 if not p.is_alive():
                     self.pool.remove(p)

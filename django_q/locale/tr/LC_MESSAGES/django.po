@@ -62,13 +62,13 @@ msgstr "%(name)s, %(signal)s pid'inde izleniyor/monitoring yapılıyor."
 
 #: cluster.py:224
 #, python-format
-msgid "reincarnated monitor %(name)s after sudden death"
-msgstr "Monitor %(name)s ani ölüm sonrası tekrar dirildi"
+msgid "reincarnated monitor %(name)s after sudden death (%(exit)s)"
+msgstr "Monitor %(name)s ani ölüm sonrası tekrar dirildi (%(exit)s)"
 
 #: cluster.py:230
 #, python-format
-msgid "reincarnated pusher %(name)s after sudden death"
-msgstr "Pusher %(name)s ani ölüm sonrası tekrar dirildi"
+msgid "reincarnated pusher %(name)s after sudden death (%(exit)s)"
+msgstr "Pusher %(name)s ani ölüm sonrası tekrar dirildi (%(exit)s)"
 
 #: cluster.py:262
 #, fuzzy, python-format
@@ -90,8 +90,8 @@ msgstr "Worker %(name)s geri döndürüldü"
 
 #: cluster.py:273
 #, python-format
-msgid "reincarnated worker %(name)s after death"
-msgstr "Worker %(name)s ani ölüm sonrası tekrar dirildi"
+msgid "reincarnated worker %(name)s after death (%(exit)s)"
+msgstr "Worker %(name)s ani ölüm sonrası tekrar dirildi (%(exit)s)"
 
 #: cluster.py:297
 #, python-format

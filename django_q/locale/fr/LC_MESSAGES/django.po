@@ -61,13 +61,13 @@ msgstr "%(name)s à reçu le signal %(signal)s"
 
 #: cluster.py:224
 #, python-format
-msgid "reincarnated monitor %(name)s after sudden death"
-msgstr "surveillant %(name)s réincarné après un arrêt intempestif"
+msgid "reincarnated monitor %(name)s after sudden death (%(exit)s)"
+msgstr "surveillant %(name)s réincarné après un arrêt intempestif (%(exit)s)"
 
 #: cluster.py:230
 #, python-format
-msgid "reincarnated pusher %(name)s after sudden death"
-msgstr "répartiteur %(name)s réincarné après un arrêt intempestif"
+msgid "reincarnated pusher %(name)s after sudden death (%(exit)s)"
+msgstr "répartiteur %(name)s réincarné après un arrêt intempestif (%(exit)s)"
 
 #: cluster.py:262
 #, python-format
@@ -90,8 +90,8 @@ msgstr "processus recyclé %(name)s"
 
 #: cluster.py:273
 #, python-format
-msgid "reincarnated worker %(name)s after death"
-msgstr "processus réintégré %(name)s après arrêt"
+msgid "reincarnated worker %(name)s after death (%(exit)s)"
+msgstr "processus réintégré %(name)s après arrêt (%(exit)s)"
 
 #: cluster.py:297
 #, python-format

@@ -62,13 +62,13 @@ msgstr "%(name)s erhielt das Signal %(signal)s"
 
 #: cluster.py:224
 #, python-format
-msgid "reincarnated monitor %(name)s after sudden death"
-msgstr "Monitor %(name)s wurde nach unerwartetem Absturz neu gestartet"
+msgid "reincarnated monitor %(name)s after sudden death (%(exit)s)"
+msgstr "Monitor %(name)s wurde nach unerwartetem Absturz neu gestartet (%(exit)s)"
 
 #: cluster.py:230
 #, python-format
-msgid "reincarnated pusher %(name)s after sudden death"
-msgstr "Pusher %(name)s wurde nach unerwartetem Absturz neu gestartet"
+msgid "reincarnated pusher %(name)s after sudden death (%(exit)s)"
+msgstr "Pusher %(name)s wurde nach unerwartetem Absturz neu gestartet (%(exit)s)"
 
 #: cluster.py:262
 #, fuzzy, python-format
@@ -90,8 +90,8 @@ msgstr "Worker %(name)s wurde wiederverwendet"
 
 #: cluster.py:273
 #, python-format
-msgid "reincarnated worker %(name)s after death"
-msgstr "Worker %(name)s wurde nach unerwartetem Absturz neu gestartet"
+msgid "reincarnated worker %(name)s after death (%(exit)s)"
+msgstr "Worker %(name)s wurde nach unerwartetem Absturz neu gestartet (%(exit)s)"
 
 #: cluster.py:297
 #, python-format

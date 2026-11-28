@@ -80,7 +80,10 @@ def sleep_ignoring_alarm(seconds):
     sleep(seconds)
 
 
-def report_pid_and_sleep(key, seconds):
-    """Tells which worker picked the task up, then keeps that worker busy."""
+def report_pid_and_sleep(key, seconds, payload=None):
+    """
+    Tells which worker picked the task up, then keeps that worker busy. The
+    payload only makes the task, and so its result, as large as needed.
+    """
     cache.set(key, os.getpid(), 300)
     sleep(seconds)

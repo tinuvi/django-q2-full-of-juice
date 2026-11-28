@@ -28,9 +28,10 @@ from django_q.cluster import (
     kill_processes,
 )
 from django_q.conf import Conf
-from django_q.signals import post_execute_in_worker
+from django_q.signals import post_execute, post_execute_in_worker
 from django_q.status import Stat
 from django_q.tasks import async_task
+from django_q.worker import worker as worker_function
 
 LOGGER_NAME = "django-q"
 BLOCKING_TASK_NAME = "block-while-handing-over-the-result"
@@ -63,8 +64,12 @@ class FakeProcess:
         self.exitcode = exitcode
         self.alive = alive
         self.timer = Value("f", timer)
-        self.timer_lock_wait_start = None
-        self.timer_lock_expired = False
+        self.handovers = Value("L", 0, lock=False)
+        self.handover_seen = None
+        self.handover_seen_at = None
+        self.stopped_safely = None
+        self.task_name = ""
+        self.ignores_sigterm = False
         self.killed = False
         self.terminated = False
         self.joined = False
@@ -80,6 +85,9 @@ class FakeProcess:
 
     def terminate(self):
         self.terminated = True
+        if self.alive and not self.ignores_sigterm:
+            self.alive = False
+            self.exitcode = -signal.SIGTERM
 
     def join(self, timeout=None):
         self.joined = True
@@ -126,7 +134,7 @@ class ConfDefaultsTests(SimpleTestCase):
         self.assertIs(Conf.EXIT_ON_ABNORMAL_DEATH, False)
         self.assertEqual(Conf.ABNORMAL_DEATH_EXIT_CODE, 70)
         self.assertEqual(Conf.ABNORMAL_DEATH_EXIT_TIMEOUT, 10)
-        self.assertEqual(Conf.TIMER_LOCK_TIMEOUT, 60)
+        self.assertEqual(Conf.HANDOVER_TIMEOUT, 60)
 
 
 class ProcessHelpersTests(SimpleTestCase):
@@ -196,8 +204,8 @@ class SentinelUnitTestCase(SimpleTestCase):
         self.monitor = self.sentinel.monitor = FakeProcess(alive=True, name="monitor")
         self.pusher = self.sentinel.pusher = FakeProcess(alive=True, name="pusher")
 
-    def patch(self, target, attribute, **kwargs):
-        patcher = mock.patch.object(target, attribute, **kwargs)
+    def patch(self, target, attribute, *args, **kwargs):
+        patcher = mock.patch.object(target, attribute, *args, **kwargs)
         self.addCleanup(patcher.stop)
         return patcher.start()
 
@@ -221,29 +229,32 @@ class SentinelUnitTestCase(SimpleTestCase):
 class WorkerExitReasonTests(SentinelUnitTestCase):
     def test_classifies_how_the_worker_left(self):
         cases = (
-            # alive, exitcode, timer, expected
-            (True, None, 0, WORKER_TIMEOUT),
-            (False, 0, 0, WORKER_TIMEOUT),
-            (False, 0, -2, WORKER_RECYCLE),
-            (False, 1, 0, WORKER_DEATH),
-            (False, -15, 0, WORKER_DEATH),
-            (False, 3, -2, WORKER_DEATH),
-            (False, -9, -2, WORKER_DEATH),
-            (False, 0, -1, WORKER_DEATH),
-            (False, 1, -1, WORKER_DEATH),
-            (False, -9, -1, WORKER_DEATH),
-            (False, -9, 30, WORKER_DEATH),
+            # exitcode, timer, expected
+            (0, 0, WORKER_TIMEOUT),
+            (0, -2, WORKER_RECYCLE),
+            (1, 0, WORKER_DEATH),
+            (-15, 0, WORKER_DEATH),
+            (3, -2, WORKER_DEATH),
+            (-9, -2, WORKER_DEATH),
+            (0, -1, WORKER_DEATH),
+            (1, -1, WORKER_DEATH),
+            (-9, -1, WORKER_DEATH),
+            (-9, 30, WORKER_DEATH),
         )
-        for alive, exitcode, timer, expected in cases:
-            with self.subTest(alive=alive, exitcode=exitcode, timer=timer):
-                process = FakeProcess(exitcode=exitcode, timer=timer, alive=alive)
+        for exitcode, timer, expected in cases:
+            with self.subTest(exitcode=exitcode, timer=timer):
+                process = FakeProcess(exitcode=exitcode, timer=timer)
                 self.assertEqual(Sentinel.worker_exit_reason(process), expected)
 
-    def test_worker_killed_for_keeping_its_timer_lock_is_a_death(self):
-        process = FakeProcess(exitcode=0, timer=-2)
-        process.timer_lock_expired = True
+    def test_worker_stopped_by_the_sentinel_is_a_timeout_only_when_stopped_safely(
+        self,
+    ):
+        for stopped_safely, expected in ((True, WORKER_TIMEOUT), (False, WORKER_DEATH)):
+            with self.subTest(stopped_safely=stopped_safely):
+                process = FakeProcess(exitcode=-signal.SIGTERM, timer=30)
+                process.stopped_safely = stopped_safely
 
-        self.assertEqual(Sentinel.worker_exit_reason(process), WORKER_DEATH)
+                self.assertEqual(Sentinel.worker_exit_reason(process), expected)
 
     def test_does_not_wait_for_a_timer_lock_nobody_will_release(self):
         process = FakeProcess(exitcode=-9, timer=-1)
@@ -336,8 +347,98 @@ class ReincarnateTests(SentinelUnitTestCase):
         self.assertEqual(
             output, ["CRITICAL:django-q:reincarnated worker worker after timeout"]
         )
-        self.assertTrue(worker.terminated)
+        self.assertTrue(worker.terminated and worker.joined)
+        self.assertFalse(worker.killed)
+        self.assertIs(worker.stopped_safely, True)
         self.spawn_worker.assert_called_once_with()
+
+    def test_timed_out_worker_is_named_after_the_task_it_was_processing(self):
+        worker = self.add_worker(alive=True, timer=0, name="worker")
+        self.patch(self.sentinel, "task_name_of", return_value="a-task")
+
+        output = self.reincarnate(worker, level="CRITICAL")
+
+        self.assertEqual(
+            output,
+            [
+                "CRITICAL:django-q:reincarnated worker worker after timeout while "
+                "processing task a-task"
+            ],
+        )
+
+    def test_timed_out_worker_that_ignores_sigterm_is_killed(self):
+        worker = self.add_worker(alive=True, timer=0)
+        worker.ignores_sigterm = True
+        self.patch(cluster_module, "WORKER_TERMINATE_TIMEOUT", 0)
+
+        self.reincarnate(worker, level="CRITICAL")
+
+        self.assertTrue(worker.terminated and worker.killed)
+        self.assertIs(worker.stopped_safely, True)
+
+    def test_timed_out_worker_is_stopped_holding_the_result_queue_write_lock(self):
+        worker = self.add_worker(alive=True, timer=0)
+        write_lock = self.sentinel.result_queue._wlock
+        held = []
+        worker.terminate = lambda: held.append(not write_lock.acquire(block=False))
+
+        self.reincarnate(worker, level="CRITICAL")
+
+        self.assertEqual(held, [True])
+        # and released again
+        self.assertTrue(write_lock.acquire(block=False))
+        write_lock.release()
+
+    def test_worker_stopped_without_the_result_queue_write_lock_is_a_death(self):
+        worker = self.add_worker(alive=True, timer=0, name="worker")
+        hold_lock(self, self.sentinel.result_queue._wlock)
+        self.patch(cluster_module, "RESULT_WRITE_LOCK_TIMEOUT", 0.1)
+
+        output = self.reincarnate(worker, level="CRITICAL")
+
+        self.assertEqual(
+            output,
+            [
+                "CRITICAL:django-q:worker worker was stopped while the result queue "
+                "had been written to for more than 0.1 seconds, it may have been "
+                "the one writing",
+                "CRITICAL:django-q:reincarnated worker worker after death "
+                "(exit code -15, SIGTERM)",
+            ],
+        )
+        self.assertIs(worker.stopped_safely, False)
+        self.os_exit.assert_not_called()
+
+    def test_worker_is_stopped_right_away_where_queues_have_no_write_lock(self):
+        worker = self.add_worker(alive=True, timer=0)
+        self.sentinel.result_queue = mock.Mock(spec=[])
+
+        self.reincarnate(worker, level="CRITICAL")
+
+        self.assertTrue(worker.terminated)
+        self.assertIs(worker.stopped_safely, True)
+
+
+class TaskNameOfTests(SimpleTestCase):
+    def test_reads_the_task_name_from_the_process_title(self):
+        cases = (
+            ("qcluster Process-1 processing a-task 'tests.tasks.multiply'", "a-task"),
+            ("qcluster Process-1 idle", ""),
+            ("python", ""),
+        )
+        for title, expected in cases:
+            with (
+                self.subTest(title=title),
+                mock.patch.object(cluster_module.psutil, "Process") as process_class,
+            ):
+                process_class.return_value.name.return_value = title
+
+                self.assertEqual(Sentinel.task_name_of(FakeProcess()), expected)
+
+    def test_is_empty_when_the_process_is_gone_or_psutil_is_missing(self):
+        self.assertEqual(Sentinel.task_name_of(FakeProcess()), "")
+        with mock.patch.object(cluster_module, "psutil", None):
+            self.assertEqual(Sentinel.task_name_of(FakeProcess()), "")
 
 
 class ExitOnAbnormalDeathTests(SentinelUnitTestCase):
@@ -432,6 +533,67 @@ class ExitOnAbnormalDeathTests(SentinelUnitTestCase):
                 self.assertEqual(self.os_exit.called, exits)
                 self.assertEqual(f"{role} {role} died" in output[0], exits)
 
+    def test_worker_stopped_without_the_result_queue_write_lock_ends_the_cluster(
+        self,
+    ):
+        worker = self.add_worker(alive=True, timer=0, name="worker")
+        hold_lock(self, self.sentinel.result_queue._wlock)
+        self.patch(cluster_module, "RESULT_WRITE_LOCK_TIMEOUT", 0.1)
+
+        output = self.reincarnate(worker, level="CRITICAL")
+
+        self.assertIn("worker worker died (exit code -15, SIGTERM)", output[1])
+        self.os_exit.assert_called_once_with(70)
+
+    def test_stop_procedure_ends_the_cluster_on_a_death_the_guard_did_not_see(self):
+        cases = (
+            ("worker", -signal.SIGKILL, True),
+            ("worker", 1, True),
+            ("worker", 0, False),
+            ("monitor", -signal.SIGKILL, True),
+            ("monitor", 0, False),
+            ("pusher", -signal.SIGKILL, True),
+            ("pusher", 0, False),
+        )
+        for role, exitcode, exits in cases:
+            with self.subTest(role=role, exitcode=exitcode):
+                self.os_exit.reset_mock()
+                self.sentinel.pool = [FakeProcess(alive=True)]
+                self.sentinel.monitor = FakeProcess(alive=True)
+                self.sentinel.pusher = FakeProcess(alive=True)
+                dead = FakeProcess(exitcode=exitcode, name="dead")
+                if role == "worker":
+                    self.sentinel.pool.append(dead)
+                else:
+                    setattr(self.sentinel, role, dead)
+
+                if exits:
+                    with self.assertLogs(LOGGER_NAME, level="CRITICAL") as logs:
+                        self.sentinel.exit_on_death_while_stopping()
+                    self.assertIn(f"{role} dead died", logs.output[0])
+                else:
+                    self.sentinel.exit_on_death_while_stopping()
+
+                self.assertEqual(self.os_exit.called, exits)
+
+    def test_stop_procedure_looks_for_deaths_before_it_touches_the_queues(self):
+        self.add_worker(exitcode=-signal.SIGKILL)
+        self.sentinel.task_queue = mock.Mock()
+        self.os_exit.side_effect = SystemExit
+
+        with self.assertRaises(SystemExit), self.assertLogs(LOGGER_NAME):
+            self.sentinel.stop()
+
+        self.sentinel.task_queue.put.assert_not_called()
+
+    def test_stop_procedure_does_not_end_the_cluster_when_disabled(self):
+        self.patch_conf(EXIT_ON_ABNORMAL_DEATH=False)
+        self.add_worker(exitcode=-signal.SIGKILL)
+
+        self.sentinel.exit_on_death_while_stopping()
+
+        self.os_exit.assert_not_called()
+
     def test_timeout_and_recycle_do_not_end_the_cluster(self):
         cases = (
             {"alive": True, "timer": 0},
@@ -468,12 +630,12 @@ class CheckWorkerTests(SentinelUnitTestCase):
 
     def test_busy_worker_has_its_timer_counted_down(self):
         worker = self.add_worker(alive=True, timer=5)
-        worker.timer_lock_wait_start = time.monotonic()
+        worker.handover_seen = 3
 
         self.sentinel.check_worker(worker, 0.5)
 
         self.assertEqual(worker.timer.value, 4.5)
-        self.assertIsNone(worker.timer_lock_wait_start)
+        self.assertIsNone(worker.handover_seen)
         self.reincarnated.assert_not_called()
 
     def test_idle_worker_is_left_alone(self):
@@ -484,23 +646,23 @@ class CheckWorkerTests(SentinelUnitTestCase):
         self.assertEqual(worker.timer.value, -1)
         self.reincarnated.assert_not_called()
 
-    def test_living_worker_may_keep_its_timer_lock_within_the_budget(self):
+    def test_worker_may_take_its_time_to_hand_over_a_result_within_the_budget(self):
         worker = self.add_worker(alive=True, timer=5)
         hold_lock(self, worker.timer.get_lock())
 
         self.sentinel.check_worker(worker, 0.5)
         self.sentinel.check_worker(worker, 0.5)
 
-        self.assertIsNotNone(worker.timer_lock_wait_start)
-        self.assertFalse(worker.killed)
+        self.assertEqual(worker.handover_seen, 0)
+        self.assertFalse(worker.terminated)
         self.reincarnated.assert_not_called()
 
-    def test_living_worker_keeping_its_timer_lock_past_the_budget_is_killed(self):
-        self.patch_conf(TIMER_LOCK_TIMEOUT=30)
+    def test_worker_stuck_in_the_same_handover_past_the_budget_is_stopped(self):
+        self.patch_conf(HANDOVER_TIMEOUT=30)
         worker = self.add_worker(alive=True, timer=5, name="worker")
         hold_lock(self, worker.timer.get_lock())
         self.sentinel.check_worker(worker, 0.5)
-        worker.timer_lock_wait_start -= 30
+        worker.handover_seen_at -= 30
 
         with self.assertLogs(LOGGER_NAME, level="CRITICAL") as logs:
             self.sentinel.check_worker(worker, 0.5)
@@ -509,12 +671,27 @@ class CheckWorkerTests(SentinelUnitTestCase):
             logs.output,
             [
                 "CRITICAL:django-q:worker worker kept its timer lock for more than "
-                "30 seconds while handing over a result, killing it"
+                "30 seconds while handing over a result, stopping it"
             ],
         )
-        self.assertTrue(worker.killed and worker.joined)
-        self.assertTrue(worker.timer_lock_expired)
+        self.assertTrue(worker.terminated and worker.joined)
+        self.assertIs(worker.stopped_safely, True)
         self.reincarnated.assert_called_once_with(worker)
+
+    def test_worker_found_in_another_handover_each_time_is_not_stopped(self):
+        self.patch_conf(HANDOVER_TIMEOUT=30)
+        worker = self.add_worker(alive=True, timer=5)
+        hold_lock(self, worker.timer.get_lock())
+        self.sentinel.check_worker(worker, 0.5)
+
+        # the lock is never found free, yet it is not the same handover
+        for _ in range(3):
+            worker.handover_seen_at -= 30
+            worker.handovers.value += 1
+            self.sentinel.check_worker(worker, 0.5)
+
+        self.assertFalse(worker.terminated)
+        self.reincarnated.assert_not_called()
 
 
 class ClusterWaitTests(SimpleTestCase):
@@ -592,12 +769,69 @@ class ClusterWaitTests(SimpleTestCase):
 
                 self.assertEqual(sleep.called, waits)
 
+    def test_start_returns_when_the_sentinel_ends_before_it_is_up(self):
+        self.cluster.stop_requested = True
+        with (
+            mock.patch.object(cluster_module, "Process") as process_class,
+            self.assertLogs(LOGGER_NAME, level="CRITICAL") as logs,
+        ):
+            process_class.return_value.is_alive.return_value = False
+            process_class.return_value.exitcode = 1
+
+            self.cluster.start()
+
+        self.assertIn(
+            "could not start, its sentinel ended (exit code 1)", logs.output[0]
+        )
+        self.assertFalse(self.cluster.is_running)
+        # a new start forgets the stop requested for the previous one
+        self.assertIs(self.cluster.stop_requested, False)
+        self.assertEqual(self.cluster.wait(), 1)
+
     def test_stop_marks_the_request_even_when_the_sentinel_is_gone(self):
         self.assertIs(self.cluster.stop_requested, False)
 
         self.assertIs(self.cluster.stop(), False)
 
         self.assertIs(self.cluster.stop_requested, True)
+
+
+class WorkerHandoverCounterTests(SimpleTestCase):
+    def run_worker(self, tasks, *extra_args):
+        task_queue, result_queue = mock.Mock(), mock.Mock()
+        task_queue.get.side_effect = [*tasks, "STOP"]
+        worker_function(task_queue, result_queue, Value("f", -1), None, *extra_args)
+        return result_queue
+
+    def task(self):
+        return {
+            "id": uuid.uuid4().hex,
+            "name": "a-task",
+            "func": "tests.tasks.multiply",
+            "args": (2, 2),
+            "kwargs": {},
+        }
+
+    def test_worker_counts_each_result_it_starts_to_hand_over(self):
+        handovers = Value("L", 0, lock=False)
+        seen = []
+
+        def receiver(sender, **kwargs):
+            seen.append(handovers.value)
+
+        post_execute_in_worker.connect(receiver)
+        self.addCleanup(post_execute_in_worker.disconnect, receiver)
+
+        result_queue = self.run_worker([self.task(), self.task()], handovers)
+
+        # counted before the receivers run, where a worker may get stuck
+        self.assertEqual(seen, [1, 2])
+        self.assertEqual(result_queue.put.call_count, 2)
+
+    def test_worker_runs_without_a_counter(self):
+        result_queue = self.run_worker([self.task()])
+
+        self.assertEqual(result_queue.put.call_count, 1)
 
 
 class QclusterCommandTests(SimpleTestCase):
@@ -837,6 +1071,26 @@ class RealClusterTestCase(TransactionTestCase):
         self.addCleanup(post_execute_in_worker.disconnect, block)
         return marker
 
+    def track_saved_results(self, slow_task_name=None, slow_seconds=0):
+        """
+        Leaves a mark for every result the monitor gets from the result queue,
+        and keeps the monitor busy after the result of `slow_task_name`.
+        """
+
+        def saved(sender, task, **kwargs):
+            cache.set(f"{self.queue}:saved:{task['name']}", True, 300)
+            if task["name"] == slow_task_name:
+                time.sleep(slow_seconds)
+
+        post_execute.connect(saved, weak=False)
+        self.addCleanup(post_execute.disconnect, saved)
+
+    def assert_saved(self, task_name, timeout=10):
+        self.assertTrue(
+            wait_until(lambda: cache.get(f"{self.queue}:saved:{task_name}"), timeout),
+            f"the result of {task_name} did not reach the monitor",
+        )
+
 
 class IdleWorkerDeathTests(RealClusterTestCase):
     def test_disabled_cluster_keeps_running_and_never_consumes_again(self):
@@ -903,6 +1157,88 @@ class IdleWorkerDeathTests(RealClusterTestCase):
         # the task of the busy worker is gone with it, the broker redelivers it
         self.assertFalse(is_running(busy))
         self.assert_all_gone(stat)
+
+    def test_enabled_cluster_exits_when_a_stop_follows_the_death_at_once(self):
+        self.patch_conf(EXIT_ON_ABNORMAL_DEATH=True)
+        cluster = self.start_cluster()
+        worker = self.idle_worker(cluster)
+        stat = self.stat(cluster)
+
+        os.kill(worker, signal.SIGKILL)
+        cluster.stop_event.set()
+
+        self.assert_exits_in_time(cluster.sentinel, 70)
+        self.assert_all_gone(stat)
+
+
+class StartupTests(RealClusterTestCase):
+    def test_start_returns_when_the_broker_can_not_be_reached(self):
+        self.broker.ping = mock.Mock(side_effect=ConnectionError("unreachable"))
+        cluster = Cluster(broker=self.broker)
+
+        cluster.start()
+
+        self.assertFalse(cluster.is_running)
+        self.assertEqual(cluster.wait(), 1)
+        self.assertIn("could not start, its sentinel ended (exit code 1)", self.logs())
+
+
+class TimeoutWithLargeResultTests(RealClusterTestCase):
+    """
+    A result larger than the pipe of the result queue is still being written
+    when the sentinel comes for the worker that timed out.
+    """
+
+    SLOW = "keep-the-monitor-busy"
+
+    def time_out_while_the_monitor_is_busy(self, busy_seconds):
+        self.patch_conf(EXIT_ON_ABNORMAL_DEATH=True, WORKERS=2)
+        self.track_saved_results(self.SLOW, busy_seconds)
+        cluster = self.start_cluster()
+        started = f"{self.queue}:started"
+        self.run_task(
+            "tests.tasks.report_pid_and_sleep",
+            started,
+            3600,
+            "x" * 300_000,
+            timeout=1,
+            task_name="large",
+        )
+        self.assertTrue(wait_until(lambda: cache.get(started), 10))
+        self.run_task("tests.tasks.multiply", 2, 2, task_name=self.SLOW)
+        return cluster
+
+    def test_worker_is_stopped_only_after_its_result_is_written(self):
+        cluster = self.time_out_while_the_monitor_is_busy(1.5)
+
+        self.assert_saved("large", 15)
+        self.stat(cluster, lambda stat: stat.reincarnations == 1)
+        # the result queue is still usable
+        self.run_task("tests.tasks.multiply", 2, 2, task_name="later")
+        self.assert_saved("later")
+        self.assertTrue(cluster.sentinel.is_alive())
+        logs = self.logs()
+        self.assertIn("after timeout", logs)
+        self.assertNotIn("exit_on_abnormal_death", logs)
+
+    def test_cluster_exits_when_the_result_is_not_written_in_time(self):
+        cluster = self.time_out_while_the_monitor_is_busy(3600)
+        stat = self.stat(cluster)
+
+        self.assert_exits_in_time(
+            cluster.sentinel,
+            70,
+            # the task times out, then the sentinel waits for the write lock
+            1 + cluster_module.RESULT_WRITE_LOCK_TIMEOUT + self.exit_deadline() + 2,
+        )
+        self.assert_all_gone(stat)
+        logs = self.logs()
+        self.assertRegex(
+            logs,
+            r"CRITICAL worker \S+ was stopped while the result queue had been "
+            r"written to for more than 2 seconds",
+        )
+        self.assertRegex(logs, r"CRITICAL worker \S+ died \(exit code -15, SIGTERM\)")
 
 
 class MonitorAndPusherDeathTests(RealClusterTestCase):
@@ -991,8 +1327,8 @@ class TimerLockTests(RealClusterTestCase):
         self.assert_exits_in_time(cluster.sentinel, 70)
         self.assert_all_gone(stat)
 
-    def test_disabled_cluster_kills_a_living_worker_stuck_with_its_timer_lock(self):
-        self.patch_conf(TIMER_LOCK_TIMEOUT=2)
+    def assert_stuck_worker_is_replaced(self):
+        self.patch_conf(HANDOVER_TIMEOUT=2)
         cluster, worker = self.start_cluster_with_blocked_worker()
 
         # the sentinel keeps saving its status while the worker is stuck...
@@ -1002,26 +1338,42 @@ class TimerLockTests(RealClusterTestCase):
         self.assertTrue(wait_until(lambda: not is_running(worker), 10))
         self.stat(cluster, lambda stat: stat.workers != [worker])
         self.assert_cluster_works()
+        # nothing was being written to the result queue: no reason to exit
+        self.assertTrue(cluster.sentinel.is_alive())
         logs = self.logs()
         self.assertRegex(
             logs,
             r"CRITICAL worker \S+ kept its timer lock for more than 2 seconds "
-            r"while handing over a result, killing it",
+            r"while handing over a result, stopping it",
         )
-        self.assertIn("after death (exit code -9, SIGKILL)", logs)
+        self.assertRegex(logs, r"CRITICAL reincarnated worker \S+ after timeout")
+        self.assertNotIn("exit_on_abnormal_death", logs)
 
-    def test_enabled_cluster_exits_on_a_living_worker_stuck_with_its_timer_lock(
-        self,
-    ):
-        self.patch_conf(EXIT_ON_ABNORMAL_DEATH=True, TIMER_LOCK_TIMEOUT=2)
-        cluster, _ = self.start_cluster_with_blocked_worker()
-        stat = self.stat(cluster)
+    def test_disabled_cluster_replaces_a_living_worker_stuck_in_a_handover(self):
+        self.assert_stuck_worker_is_replaced()
 
-        self.assert_exits_in_time(
-            cluster.sentinel, 70, Conf.TIMER_LOCK_TIMEOUT + self.exit_deadline()
-        )
-        self.assert_all_gone(stat)
-        self.assertIn("kept its timer lock for more than 2 seconds", self.logs())
+    def test_enabled_cluster_replaces_a_living_worker_stuck_in_a_handover(self):
+        self.patch_conf(EXIT_ON_ABNORMAL_DEATH=True)
+        self.assert_stuck_worker_is_replaced()
+
+    def test_busy_workers_with_slow_receivers_are_not_stopped(self):
+        # every handover takes a good part of the budget and the workers always
+        # have another task waiting, so the timer lock is rarely found free
+        self.patch_conf(HANDOVER_TIMEOUT=1, WORKERS=2)
+
+        def slow(sender, **kwargs):
+            time.sleep(0.4)
+
+        post_execute_in_worker.connect(slow, weak=False)
+        self.addCleanup(post_execute_in_worker.disconnect, slow)
+        cluster = self.start_cluster()
+
+        markers = [self.run_task() for _ in range(16)]
+
+        for marker in markers:
+            self.assert_processed(marker, 30)
+        self.assertEqual(self.stat(cluster).reincarnations, 0)
+        self.assertNotIn("kept its timer lock", self.logs())
 
 
 class ExpectedWorkerExitTests(RealClusterTestCase):
@@ -1143,9 +1495,35 @@ class QclusterCommandExitCodeTests(RealClusterTestCase):
         stat = self.stat(runner)
 
         os.kill(stat.sentinel, signal.SIGTERM)
+        # late enough for the command to see its sentinel gone first
+        time.sleep(0.2)
         os.kill(runner.pid, signal.SIGTERM)
 
         self.assert_exits_in_time(runner, 0)
+
+    def test_exits_with_0_when_sigterm_follows_the_death_of_a_worker_at_once(self):
+        runner = self.start_qcluster_command()
+        worker = self.idle_worker(runner)
+        stat = self.stat(runner)
+
+        os.kill(worker, signal.SIGKILL)
+        os.kill(runner.pid, signal.SIGTERM)
+
+        # the stop procedure would wait forever for a worker to read its pill
+        self.assert_exits_in_time(runner, 0)
+        self.assert_all_gone(stat)
+
+    def test_exits_with_1_when_the_sentinel_ends_before_it_is_up(self):
+        patcher = mock.patch.object(
+            type(self.broker), "ping", side_effect=ConnectionError("unreachable")
+        )
+        patcher.start()
+        self.addCleanup(patcher.stop)
+        runner = multiprocessing.Process(target=run_qcluster_command)
+        runner.start()
+        self.pids.add(runner.pid)
+
+        self.assert_exits_in_time(runner, 1)
 
     def test_exits_with_0_on_sigterm_and_stops_the_cluster_gracefully(self):
         runner = self.start_qcluster_command()

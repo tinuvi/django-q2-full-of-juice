@@ -60,13 +60,13 @@ msgstr "%(name)s получил сигнал %(signal)s"
 
 #: django_q/cluster.py:224
 #, python-format
-msgid "reincarnated monitor %(name)s after sudden death"
-msgstr "монитор %(name)s перезапущен после аварийного завершения"
+msgid "reincarnated monitor %(name)s after sudden death (%(exit)s)"
+msgstr "монитор %(name)s перезапущен после аварийного завершения (%(exit)s)"
 
 #: django_q/cluster.py:230
 #, python-format
-msgid "reincarnated pusher %(name)s after sudden death"
-msgstr "пушер %(name)s перезапущен после аварийного завершения"
+msgid "reincarnated pusher %(name)s after sudden death (%(exit)s)"
+msgstr "пушер %(name)s перезапущен после аварийного завершения (%(exit)s)"
 
 #: django_q/cluster.py:262
 #, python-format
@@ -88,8 +88,8 @@ msgstr "воркер %(name)s перезапущен (recycle)"
 
 #: django_q/cluster.py:273
 #, python-format
-msgid "reincarnated worker %(name)s after death"
-msgstr "воркер %(name)s перезапущен после сбоя"
+msgid "reincarnated worker %(name)s after death (%(exit)s)"
+msgstr "воркер %(name)s перезапущен после сбоя (%(exit)s)"
 
 #: django_q/cluster.py:297
 #, python-format

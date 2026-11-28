@@ -140,8 +140,9 @@ class Conf:
     # the sentinel. Covers logging, killing and reaping the children and flushing logs.
     ABNORMAL_DEATH_EXIT_TIMEOUT = 10
 
-    # Seconds a living worker may keep its timer lock before the sentinel kills it
-    TIMER_LOCK_TIMEOUT = 60
+    # Seconds a worker may take to hand over a result, receivers of
+    # post_execute_in_worker included, before the sentinel stops it
+    HANDOVER_TIMEOUT = conf.get("handover_timeout", 60)
 
     # Disable the scheduler
     SCHEDULER = conf.get("scheduler", True)

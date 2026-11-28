@@ -62,13 +62,13 @@ msgstr "%(name)s 收到信号 %(signal)s"
 
 #: cluster.py:224
 #, python-format
-msgid "reincarnated monitor %(name)s after sudden death"
-msgstr "意外宕机后monitor %(name)s 已重生"
+msgid "reincarnated monitor %(name)s after sudden death (%(exit)s)"
+msgstr "意外宕机后monitor %(name)s 已重生 (%(exit)s)"
 
 #: cluster.py:230
 #, python-format
-msgid "reincarnated pusher %(name)s after sudden death"
-msgstr "意外宕机后pusher %(name)s 已重生"
+msgid "reincarnated pusher %(name)s after sudden death (%(exit)s)"
+msgstr "意外宕机后pusher %(name)s 已重生 (%(exit)s)"
 
 #: cluster.py:262
 #, fuzzy, python-format
@@ -90,8 +90,8 @@ msgstr "worker %(name)s 已回收"
 
 #: cluster.py:273
 #, python-format
-msgid "reincarnated worker %(name)s after death"
-msgstr "意外宕机后worker %(name)s 已重生"
+msgid "reincarnated worker %(name)s after death (%(exit)s)"
+msgstr "意外宕机后worker %(name)s 已重生 (%(exit)s)"
 
 #: cluster.py:297
 #, python-format

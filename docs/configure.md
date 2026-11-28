@@ -177,7 +177,7 @@ What counts as an abnormal death:
 
 | Process | Abnormal death |
 |---|---|
-| Worker | Any death other than a [timeout](#timeout) or a [recycle](#recycle) that ended with exit code `0`. This includes a worker the sentinel had to kill for [keeping its timer lock](architecture.md#abnormal_deaths). |
+| Worker | Any death other than a [timeout](#timeout) or a [recycle](#recycle) that ended with exit code `0`. A worker the sentinel had to stop while the result queue was being written to counts as well, see [abnormal deaths](architecture.md#abnormal_deaths). |
 | Pusher, monitor | A death with a non-zero exit code. A pusher that leaves after a broker error ends with exit code `0` and is still reincarnated. |
 
 What happens then:
@@ -186,7 +186,8 @@ What happens then:
 - Every other process of the cluster is killed with `SIGKILL`. The [stop procedure](architecture.md#stop_procedure) is skipped because it needs the same queues.
 - The sentinel exits within 10 seconds of noticing the death, and `python manage.py qcluster` exits with code `70`.
 
-Tasks that were running in other workers are killed with them. Brokers with delivery receipts hand them out again after [retry](#retry) seconds. The Redis broker has no receipts, so those tasks are lost, as with any other crash of the cluster.
+Everything the cluster held in memory goes with it: tasks that were running in other workers, tasks the pusher had already taken from the broker (up to [queue_limit](#queue_limit)) and results the monitor had not saved yet.
+Brokers with delivery receipts hand those tasks out again after [retry](#retry) seconds. The Redis broker has no receipts, so they are lost, as with any other crash of the cluster.
 
 With this option enabled the `qcluster` command reports how the cluster ended:
 
@@ -194,13 +195,21 @@ With this option enabled the `qcluster` command reports how the cluster ended:
 |---|---|
 | Stopped by `SIGTERM` or `SIGINT`, even when the signal also reached the sentinel | `0` |
 | Abnormal death of a worker, the pusher or the monitor | `70` |
-| The sentinel itself ended without being asked to | Its exit code, or `128` plus the signal number when a signal killed it |
+| The sentinel itself ended without being asked to, including a sentinel that could not start | Its exit code, or `128` plus the signal number when a signal killed it |
 
 !!! note
     When the sentinel itself is killed, the command exits but nobody is left to stop the workers, the pusher and the monitor. They keep running until whatever supervises the cluster removes them, as a container runtime or a systemd control group does.
 
 !!! tip
     A worker that ends with a non-zero exit code while it [recycles](#recycle) counts as an abnormal death. Before enabling this option, look for `after death while recycling` in the logs of a cluster that runs without it. Each of those lines would become a restart of the cluster.
+
+<a id="handover_timeout"></a>
+## handover_timeout
+
+The number of seconds a worker may take to hand over the result of a task, which includes running the receivers of the [post_execute_in_worker](signals.md) signal. Defaults to `60`.
+
+The [timeout](#timeout) of a task only covers the task itself. A worker that does not finish the handover in time is stopped and replaced, and the result of that task is lost.
+Raise this value if you have receivers that legitimately need longer.
 
 <a id="sync"></a>
 ## sync
