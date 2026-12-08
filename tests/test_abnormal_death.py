@@ -185,9 +185,11 @@ class ProcessHelpersTests(SimpleTestCase):
 class SentinelUnitTestCase(SimpleTestCase):
     """Exercises the sentinel in this process, with fake children."""
 
+    # the broker of the sentinel opens a connection to the database of the queue
+    databases = {"default"}
+
     def setUp(self):
         super().setUp()
-        self.patch_conf(DJANGO_REDIS="default")
         with mock.patch.object(cluster_module.signal, "signal"):
             self.sentinel = Sentinel(
                 Event(), Event(), cluster_id=uuid.uuid4(), start=False
@@ -998,7 +1000,6 @@ class RealClusterTestCase(TransactionTestCase):
         super().setUp()
         self.queue = f"abnormal_death_{uuid.uuid4().hex}"
         self.patch_conf(
-            DJANGO_REDIS="default",
             CLUSTER_NAME=self.queue,
             WORKERS=1,
             SCHEDULER=False,

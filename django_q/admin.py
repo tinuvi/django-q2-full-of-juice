@@ -155,7 +155,7 @@ class ScheduleAdmin(admin.ModelAdmin):
 
 
 class QueueAdmin(admin.ModelAdmin):
-    """queue admin for ORM broker"""
+    """queue admin"""
 
     list_display = ("id", "key", "name", "group", "func", "lock", "task_id")
     fields = (
@@ -191,5 +191,4 @@ admin.site.register(Schedule, ScheduleAdmin)
 admin.site.register(Success, TaskAdmin)
 admin.site.register(Failure, FailAdmin)
 
-if Conf.ORM or Conf.TESTING:
-    admin.site.register(OrmQ, QueueAdmin)
+admin.site.register(OrmQ, QueueAdmin)

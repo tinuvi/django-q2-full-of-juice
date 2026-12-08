@@ -69,18 +69,15 @@ def assert_bad_result(task):
 
 
 class _BrokerFixtureMixin:
-    """Common setUp that patches DJANGO_REDIS and exposes a default broker."""
+    """Common setUp that exposes a default broker."""
 
     def setUp(self):
         super().setUp()
-        self.django_redis_patch = patch.object(Conf, "DJANGO_REDIS", "default")
-        self.django_redis_patch.start()
-        self.addCleanup(self.django_redis_patch.stop)
         self.broker = get_broker()
 
 
-class RedisConnectionTests(_BrokerFixtureMixin, unittest.TestCase):
-    def test_redis_connection(self):
+class BrokerConnectionTests(_BrokerFixtureMixin, unittest.TestCase):
+    def test_broker_connection(self):
         self.assertTrue(self.broker.ping())
 
 
@@ -458,7 +455,8 @@ class RecycleTests(_BrokerFixtureMixin, TransactionTestCase):
             worker(task_queue, result_queue, Value("f", -1))
             # check if the work has been done
             self.assertEqual(result_queue.qsize(), 2)
-            # save_limit test
+            # save_limit test, starting from none of the results the cluster saved
+            Success.objects.all().delete()
             with patch.object(Conf, "SAVE_LIMIT", 1):
                 result_queue.put("STOP")
                 monitor(result_queue)

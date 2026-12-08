@@ -1,4 +1,3 @@
-import importlib
 from typing import Optional
 
 from django.core.cache import InvalidCacheBackendError, caches
@@ -8,7 +7,7 @@ from django_q.conf import Conf
 
 class Broker:
     def __init__(self, list_key: str = None):
-        # With same BROKER_CLASS, `list_key` is just a synonym for `queue_name` except for RedisBroker
+        # `list_key` is the name of the queue, which is the name of the cluster
         list_key = list_key or Conf.CLUSTER_NAME
         self.connection = self.get_connection(list_key)
         self.list_key = list_key
@@ -91,7 +90,7 @@ class Broker:
 
     def info(self):
         """
-        Shows the broker type
+        Shows the name of the broker
         """
         return self._info
 
@@ -169,40 +168,11 @@ class Broker:
 
 def get_broker(list_key: str = None) -> Broker:
     """
-    Gets the configured broker type
+    Gets the broker, which is always the ORM broker
     :param list_key: optional queue name
     :type list_key: str
     :return: a broker instance
     """
-    list_key = list_key or Conf.CLUSTER_NAME
-    # custom
-    if Conf.BROKER_CLASS:
-        module, func = Conf.BROKER_CLASS.rsplit(".", 1)
-        m = importlib.import_module(module)
-        broker = getattr(m, func)
-        return broker(list_key=list_key)
-    # Iron MQ
-    elif Conf.IRON_MQ:
-        from django_q.brokers import ironmq
+    from django_q.brokers import orm
 
-        return ironmq.IronMQBroker(list_key=list_key)
-    # SQS
-    elif isinstance(Conf.SQS, dict):
-        from django_q.brokers import aws_sqs
-
-        return aws_sqs.Sqs(list_key=list_key)
-    # ORM
-    elif Conf.ORM:
-        from django_q.brokers import orm
-
-        return orm.ORM(list_key=list_key)
-    # Mongo
-    elif Conf.MONGO:
-        from django_q.brokers import mongo
-
-        return mongo.Mongo(list_key=list_key)
-    # default to redis
-    else:
-        from django_q.brokers import redis_broker
-
-        return redis_broker.Redis(list_key=list_key)
+    return orm.ORM(list_key=list_key or Conf.CLUSTER_NAME)

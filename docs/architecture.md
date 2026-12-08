@@ -13,8 +13,9 @@ Optionally the packages can be compressed before transport.
 ## Broker
 
 The broker collects task packages from the django instances and queues them for pick up by a cluster.
-If the broker supports message receipts, it will keep a copy of the tasks around until a cluster acknowledges the processing of the task.
-Otherwise it is put back in the queue after a timeout period. This ensure at-least-once delivery.
+It is a table in your database, see [Broker](brokers.md).
+It keeps a copy of each task around until a cluster acknowledges the processing of the task.
+A task that is not acknowledged is put back in the queue after the [retry](configure.md#retry) period. This ensures at-least-once delivery.
 Most failed deliveries will be the result of a worker or the cluster crashing before the task was saved.
 
 !!! note
@@ -38,7 +39,7 @@ Irrespective of the failure or success of any of these steps, the package is the
 
 The result monitor checks the Result Queue for processed packages and
 saves both failed and successful packages to the Django database or cache backend.
-If the broker supports it, a delivery receipt is sent.
+A delivery receipt is then sent to the broker, which removes the task from the queue.
 In case the task was part of a chain, the next task is queued.
 
 <a id="sentinel"></a>
@@ -64,7 +65,7 @@ A process that writes to a queue holds its write lock while the bytes go out.
 A process that is killed by a signal never releases the lock it holds. When that happens the sentinel sees the death and spawns a replacement, but the replacement waits on that lock forever:
 
 - After a worker is killed while it waits for a task, no worker ever receives a task again.
-- After the monitor is killed while it waits for a result, results are never saved or acknowledged. Brokers with delivery receipts then hand the same tasks out again and again.
+- After the monitor is killed while it waits for a result, results are never saved or acknowledged. The broker then hands the same tasks out again and again.
 - After a process is killed in the middle of a write, nothing else can be written to that queue.
 
 In all three cases the sentinel is still alive and keeps saving the cluster status, so nothing tells the cluster apart from a healthy one. The [stop procedure](#stop_procedure) hangs too, because it waits for the workers to read their poison pills.

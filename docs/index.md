@@ -18,7 +18,7 @@ Django Q2 is a native Django task queue, scheduler and worker application using 
 - Django Admin integration
 - PaaS compatible with multiple instances
 - Multi cluster monitor
-- Redis, IronMQ, SQS, MongoDB or ORM
+- Queue in your own database: transactional enqueue and guaranteed delivery
 - Rollbar and Sentry support
 
 Django Q2 is tested with Python 3.12 and 3.13, and works with Django 5.0.x and 6.0.x.
@@ -81,12 +81,13 @@ Everything the library provides, at a glance. **How you get it** points at the A
 | Exit instead of hanging after an abnormal process death | 🧩 | `Q_CLUSTER={"exit_on_abnormal_death": True}` (needs a supervisor that restarts the cluster) |
 | Compressed payloads | 🧩 | `Q_CLUSTER={"compress": True}` |
 
-### Brokers
+### Broker
 
 | Capability | Status | How you get it |
 |---|---|---|
-| Redis · IronMQ · Amazon SQS · MongoDB · Django ORM | ✅ | `Q_CLUSTER={"redis": {...}}` (or `orm` / `sqs` / `mongo` / `iron_mq`) — see [Brokers](brokers.md) |
-| Custom broker class | ✅ | `Q_CLUSTER={"broker_class": "path.to.Broker"}` |
+| Django ORM broker, the only one | ⚙️ | automatic; `Q_CLUSTER={"orm": "alias"}` to keep the queue in another database — see [Broker](brokers.md) |
+| Transactional enqueue | ⚙️ | call `async_task(...)` inside `transaction.atomic()` on the database of the queue — see [Transactional enqueue](brokers.md#transactional-enqueue) |
+| Redelivery of tasks that were not acknowledged | ⚙️ | automatic, after `Q_CLUSTER={"retry": 90}` seconds — see [Delivery receipts](brokers.md#delivery-receipts) |
 | Multiple clusters / queues on one backend | ✅ | `async_task(..., cluster="x")` / `ALT_CLUSTERS` |
 
 ### Operations & observability

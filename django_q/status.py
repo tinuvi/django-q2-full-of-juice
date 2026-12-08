@@ -56,7 +56,7 @@ class Stat(Status):
     @property
     def key(self) -> str:
         """
-        :return: redis key for this cluster statistic
+        :return: cache key for this cluster statistic
         """
         return self.get_key(self.cluster_id)
 
@@ -64,7 +64,7 @@ class Stat(Status):
     def get_key(cluster_id) -> str:
         """
         :param cluster_id: cluster ID
-        :return: redis key for the cluster statistic
+        :return: cache key for the cluster statistic
         """
         return f"{Conf.Q_STAT}:{cluster_id}"
 
@@ -115,7 +115,7 @@ class Stat(Status):
         return stats
 
     def __getstate__(self):
-        # Don't pickle the redis connection
+        # Don't pickle the broker
         state = dict(self.__dict__)
         del state["broker"]
         return state

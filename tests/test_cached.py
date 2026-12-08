@@ -34,9 +34,6 @@ def _sleeping_func(_):
 
 class CachedTests(TransactionTestCase):
     def setUp(self):
-        self.django_redis_patch = patch.object(Conf, "DJANGO_REDIS", "default")
-        self.django_redis_patch.start()
-        self.addCleanup(self.django_redis_patch.stop)
         self.broker = get_broker()
 
     def test_cached(self):

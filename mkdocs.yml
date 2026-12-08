@@ -50,7 +50,7 @@ nav:
   - Home: index.md
   - Installation: install.md
   - Configuration: configure.md
-  - Brokers: brokers.md
+  - Broker: brokers.md
   - Tasks: tasks.md
   - Groups: group.md
   - Iterable: iterable.md

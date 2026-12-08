@@ -1,11 +1,9 @@
 import uuid
-from unittest.mock import patch
 
 from django.test import TransactionTestCase
 
 from django_q.brokers import get_broker
 from django_q.cluster import Cluster
-from django_q.conf import Conf
 from django_q.monitor_terminal import get_ids, info, monitor
 from django_q.status import Stat
 from django_q.tasks import async_task
@@ -36,13 +34,12 @@ class MonitorTests(TransactionTestCase):
                 break
         self.assertTrue(found_c)
         # test lock size
-        with patch.object(Conf, "ORM", "default"):
-            b = get_broker("monitor_test")
-            b.enqueue("test")
-            b.dequeue()
-            self.assertEqual(b.lock_size(), 1)
-            monitor(run_once=True, broker=b)
-            b.delete_queue()
+        b = get_broker("monitor_test")
+        b.enqueue("test")
+        b.dequeue()
+        self.assertEqual(b.lock_size(), 1)
+        monitor(run_once=True, broker=b)
+        b.delete_queue()
 
     def test_info(self):
         info()

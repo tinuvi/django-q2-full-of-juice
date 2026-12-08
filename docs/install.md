@@ -21,7 +21,7 @@
     python manage.py migrate
     ```
 
-- Choose a message [broker](brokers.md), configure it and install the appropriate client library.
+- Configure a [cache](configure.md#cache) shared by your processes if you want to [monitor](monitor.md) the cluster. The [broker](brokers.md) needs no setup: the queue lives in your database.
 
 - Run the Django Q2 cluster in order to handle tasks asynchronously:
 
@@ -64,12 +64,6 @@ Django Q2 is tested for Python 3.12 and 3.13.
     pip install blessed
     ```
 
-- [Redis-py](https://github.com/redis/redis-py) client maintained by the Redis team is used to interface with Redis:
-
-    ```bash
-    pip install redis
-    ```
-
 - <a id="psutil_package"></a>[Psutil](https://github.com/giampaolo/psutil) is an optional requirement and adds CPU affinity settings to the cluster:
 
     ```bash
@@ -81,34 +75,6 @@ Django Q2 is tested for Python 3.12 and 3.13.
     ```bash
     pip install setproctitle
     ```
-
-- [Hiredis](https://github.com/redis/hiredis) parser. This C library maintained by the core Redis team is faster than the standard PythonParser during high loads:
-
-    ```bash
-    pip install hiredis
-    ```
-
-- [Boto3](https://github.com/boto/boto3) is used for the Amazon SQS broker:
-
-    ```bash
-    pip install boto3
-    ```
-
-- [Iron-mq](https://github.com/iron-io/iron_mq_python) is the official python binding for the IronMQ broker:
-
-    ```bash
-    pip install iron-mq
-    ```
-
-- [Pymongo](https://github.com/mongodb/mongo-python-driver) is needed if you want to use MongoDB as a message broker:
-
-    ```bash
-    pip install pymongo
-    ```
-
-- [Redis](http://redis.io/) server is the default broker for Django Q2. It provides the best performance and does not require Django's cache framework for monitoring.
-
-- [MongoDB](https://www.mongodb.org/) is a highly scalable NoSQL database which makes for a very fast and reliably persistent at-least-once message broker. Usually available on most PaaS providers.
 
 - [Pyrollbar](https://github.com/rollbar/pyrollbar) is an error notifier for [Rollbar](https://rollbar.com/) which lets you manage your worker errors in one place. Needs a Rollbar account and access key. It is wired into Django Q2 through the `django-q-rollbar` add-on (see [Add-ons](#add-ons)):
 
