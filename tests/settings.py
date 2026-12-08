@@ -1,6 +1,8 @@
 import os
 import tempfile
 
+import django
+
 BASE_DIR = os.path.dirname(os.path.dirname(os.path.abspath(__file__)))
 
 
@@ -58,20 +60,30 @@ TEMPLATES = [
 TEST_DATA_DIR = os.path.join(tempfile.gettempdir(), "django_q_tests")
 os.makedirs(TEST_DATA_DIR, exist_ok=True)
 
+# the processes of a cluster write to the same file as the test
+SQLITE_OPTIONS = {"timeout": 30}
+if django.VERSION >= (5, 1):
+    # wait for the write lock when a transaction starts, instead of failing when
+    # a transaction that began by reading needs it
+    SQLITE_OPTIONS["transaction_mode"] = "IMMEDIATE"
+
 DATABASES = {
     "default": {
         "ENGINE": "django.db.backends.sqlite3",
         "NAME": os.path.join(BASE_DIR, "db.sqlite3"),
-        "OPTIONS": {
-            # the processes of a cluster write to the same file as the test
-            "timeout": 30,
-            "transaction_mode": "IMMEDIATE",
-        },
+        "OPTIONS": SQLITE_OPTIONS,
         "TEST": {
             # a file, not memory: the clusters the tests fork read their queue from it
             "NAME": os.path.join(TEST_DATA_DIR, "test_db.sqlite3"),
         },
-    }
+    },
+    # only used by the tests of the `orm` setting
+    "queue": {
+        "ENGINE": "django.db.backends.sqlite3",
+        "NAME": os.path.join(TEST_DATA_DIR, "queue.sqlite3"),
+        "OPTIONS": SQLITE_OPTIONS,
+        "TEST": {"NAME": os.path.join(TEST_DATA_DIR, "test_queue.sqlite3")},
+    },
 }
 
 DEFAULT_AUTO_FIELD = "django.db.models.BigAutoField"

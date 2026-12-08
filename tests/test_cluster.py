@@ -76,11 +76,6 @@ class _BrokerFixtureMixin:
         self.broker = get_broker()
 
 
-class BrokerConnectionTests(_BrokerFixtureMixin, unittest.TestCase):
-    def test_broker_connection(self):
-        self.assertTrue(self.broker.ping())
-
-
 class SyncTests(_BrokerFixtureMixin, TransactionTestCase):
     def test_sync(self):
         task = async_task(

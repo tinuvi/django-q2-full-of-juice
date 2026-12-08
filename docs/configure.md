@@ -255,10 +255,15 @@ Q_CLUSTER = {
 
 If you need better performance, consider a database other than the one of the main project.
 Set `orm` to the name of that database connection and make sure you run migrations on it using the `--database` option.
-Keep in mind that a task only joins the transaction of the code that queues it when both use the same database, see [transactional enqueue](brokers.md#transactional-enqueue).
+Keep in mind that a task only joins the transaction of the code that queues it when both use the same database, and read the warning about transactions on another database in [transactional enqueue](brokers.md#transactional-enqueue) before you move the queue.
 
 !!! warning "Settings of the removed brokers"
-    This fork ships the ORM broker only. `redis`, `django_redis`, `iron_mq`, `sqs`, `mongo`, `mongo_db` and `broker_class` are no longer settings: a project that still has one of them in `Q_CLUSTER` fails to start with `ImproperlyConfigured`, instead of having its queue silently moved to the database.
+    This fork ships the ORM broker only. `redis`, `django_redis`, `iron_mq`, `sqs`, `mongo`, `mongo_db` and `broker_class` are no longer settings.
+
+    - A project that was on one of those brokers and still has its settings in `Q_CLUSTER` fails to start with `ImproperlyConfigured`, instead of having its queue silently moved to the database.
+    - A project that was already on the ORM broker and merely carries one of them, e.g. a `redis` block next to `orm`, starts with a warning that says they are ignored.
+    - A project with no broker setting at all used the Redis broker on `localhost`. Nothing tells it apart from one that wants the new default, so it starts on the ORM broker.
+
     If you need one of those brokers, use upstream [django-q2](https://github.com/django-q2/django-q2).
 
 <a id="bulk"></a>

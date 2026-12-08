@@ -39,7 +39,7 @@ Irrespective of the failure or success of any of these steps, the package is the
 
 The result monitor checks the Result Queue for processed packages and
 saves both failed and successful packages to the Django database or cache backend.
-A delivery receipt is then sent to the broker, which removes the task from the queue.
+For a successful task, or a failed one when [ack_failures](configure.md#ack_failures) is set, a delivery receipt is then sent to the broker, which removes the task from the queue.
 In case the task was part of a chain, the next task is queued.
 
 <a id="sentinel"></a>

@@ -57,20 +57,34 @@ REMOVED_SETTINGS = (
 )
 
 
-def reject_removed_settings(conf: dict):
+def check_removed_settings(conf: dict):
     """
-    Only the ORM broker is left. A project that still configures another broker
-    must find out when it starts, not by having its queue silently moved to the
-    database.
+    Only the ORM broker is left. A project that was on another broker must find out
+    when it starts, not by having its queue silently moved to the database. One
+    that was already on the ORM broker is only told to clean up.
     """
     removed = [name for name in REMOVED_SETTINGS if name in conf]
-    if removed:
+    if not removed:
+        return
+    names = ", ".join(removed)
+    # the broker used to be chosen in this order, `orm` came fourth
+    was_on_another_broker = (
+        conf.get("broker_class")
+        or conf.get("iron_mq")
+        or isinstance(conf.get("sqs"), dict)
+        or not conf.get("orm")
+    )
+    if was_on_another_broker:
         raise ImproperlyConfigured(
             "Q_CLUSTER has settings of brokers that django-q2-full-of-juice no longer "
-            f"ships: {', '.join(removed)}. Only the ORM broker is supported. Remove "
-            "these settings, or use upstream django-q2 "
+            f"ships: {names}. Only the ORM broker is supported. Remove these "
+            "settings, or use upstream django-q2 "
             "(https://github.com/django-q2/django-q2) to keep that broker."
         )
+    warn(
+        "Q_CLUSTER has settings of brokers that django-q2-full-of-juice no longer "
+        f"ships: {names}. They are ignored, remove them."
+    )
 
 
 class Conf:
@@ -98,10 +112,10 @@ class Conf:
                 alt_conf.pop("cluster_name", None)
                 conf.update(alt_conf)
 
-    reject_removed_settings(conf)
+    check_removed_settings(conf)
 
     # Alias of the database the ORM broker keeps its queue in
-    ORM = conf.get("orm", "default")
+    ORM = conf.get("orm") or "default"
 
     # Seconds the pusher sleeps when the queue is empty
     POLL = conf.get("poll", 0.2)

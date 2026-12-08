@@ -1,5 +1,6 @@
 import importlib.util
 import unittest
+import warnings
 from time import sleep
 from unittest.mock import patch
 
@@ -11,9 +12,19 @@ from django.test import SimpleTestCase, TransactionTestCase, override_settings
 import django_q.conf
 from django_q.brokers import Broker, get_broker
 from django_q.brokers.orm import ORM
-from django_q.conf import REMOVED_SETTINGS, Conf, reject_removed_settings
+from django_q.conf import Conf, check_removed_settings
 from django_q.models import OrmQ
 from django_q.tasks import async_task
+
+REMOVED_BROKER_SETTINGS = (
+    "redis",
+    "django_redis",
+    "iron_mq",
+    "sqs",
+    "mongo",
+    "mongo_db",
+    "broker_class",
+)
 
 
 def load_conf():
@@ -48,8 +59,10 @@ class OnlyBrokerTests(SimpleTestCase):
     def test_queue_lives_in_the_default_database_unless_told_otherwise(self):
         with override_settings(Q_CLUSTER={"name": "no_broker_setting"}):
             self.assertEqual(load_conf().ORM, "default")
-        with override_settings(Q_CLUSTER={"orm": "queue_database"}):
-            self.assertEqual(load_conf().ORM, "queue_database")
+        with override_settings(Q_CLUSTER={"orm": None}):
+            self.assertEqual(load_conf().ORM, "default")
+        with override_settings(Q_CLUSTER={"orm": "queue"}):
+            self.assertEqual(load_conf().ORM, "queue")
 
     def test_settings_of_the_removed_brokers_are_gone(self):
         for name in (
@@ -64,12 +77,44 @@ class OnlyBrokerTests(SimpleTestCase):
             with self.subTest(name=name):
                 self.assertFalse(hasattr(Conf, name))
 
-    def test_setting_of_a_removed_broker_stops_the_project_from_starting(self):
-        for name in REMOVED_SETTINGS:
+    def test_project_that_was_on_a_removed_broker_does_not_start(self):
+        # the names are spelled out: dropping one from the library must fail here
+        for name in REMOVED_BROKER_SETTINGS:
             with self.subTest(name=name):
                 with override_settings(Q_CLUSTER={"name": "upgraded", name: "value"}):
                     with self.assertRaisesMessage(ImproperlyConfigured, name):
                         load_conf()
+
+    def test_setting_that_used_to_win_over_orm_is_refused_next_to_it(self):
+        cases = (
+            {"broker_class": "myapp.brokers.Custom"},
+            {"iron_mq": {"token": "x"}},
+            {"sqs": {}},
+        )
+        for removed in cases:
+            with self.subTest(removed=removed):
+                with self.assertRaises(ImproperlyConfigured):
+                    check_removed_settings({"orm": "default", **removed})
+
+    def test_project_already_on_the_orm_broker_is_only_told_to_clean_up(self):
+        cases = (
+            {"redis": {"host": "127.0.0.1", "port": 6379, "db": 0}},
+            {"django_redis": "default"},
+            {"mongo": {"host": "127.0.0.1"}, "mongo_db": "queue"},
+            # these never selected a broker with such values
+            {"broker_class": None},
+            {"iron_mq": None},
+            {"sqs": None},
+        )
+        for removed in cases:
+            with self.subTest(removed=removed):
+                q_cluster = {"name": "on_orm", "orm": "default", **removed}
+                with override_settings(Q_CLUSTER=q_cluster):
+                    with self.assertWarnsRegex(UserWarning, "They are ignored") as w:
+                        conf = load_conf()
+                self.assertEqual(conf.ORM, "default")
+                for name in removed:
+                    self.assertIn(name, str(w.warning))
 
     def test_setting_of_a_removed_broker_in_the_selected_alt_cluster_is_refused(self):
         q_cluster = {
@@ -85,7 +130,7 @@ class OnlyBrokerTests(SimpleTestCase):
 
     def test_error_names_every_removed_setting_and_where_to_go(self):
         with self.assertRaises(ImproperlyConfigured) as raised:
-            reject_removed_settings(
+            check_removed_settings(
                 {"name": "upgraded", "sqs": {}, "broker_class": "x.Y", "retry": 60}
             )
 
@@ -95,10 +140,13 @@ class OnlyBrokerTests(SimpleTestCase):
         self.assertIn("Only the ORM broker is supported", message)
         self.assertIn("https://github.com/django-q2/django-q2", message)
 
-    def test_settings_of_the_orm_broker_are_accepted(self):
-        reject_removed_settings(
-            {"name": "kept", "orm": "default", "poll": 1, "bulk": 5, "retry": 60}
-        )
+    def test_settings_of_the_orm_broker_are_accepted_in_silence(self):
+        with warnings.catch_warnings():
+            warnings.simplefilter("error")
+            check_removed_settings(
+                {"name": "kept", "orm": "default", "poll": 1, "bulk": 5, "retry": 60}
+            )
+            check_removed_settings({"name": "no_broker_setting"})
 
 
 class BrokerBaseTests(unittest.TestCase):
@@ -259,3 +307,22 @@ class TransactionalEnqueueTests(TransactionTestCase):
         ((ack_id, package),) = self.broker.dequeue()
         self.assertEqual(OrmQ.objects.get(pk=ack_id).task_id(), task_id)
         self.assertEqual(package, OrmQ.objects.get(pk=ack_id).payload)
+
+
+class QueueDatabaseTests(TransactionTestCase):
+    databases = {"default", "queue"}
+
+    def test_orm_setting_says_which_database_holds_the_queue(self):
+        with patch.object(Conf, "ORM", "queue"):
+            broker = get_broker("queue_database_test")
+            self.assertEqual(broker.info(), "ORM queue")
+
+            async_task("math.copysign", 1, -1, broker=broker)
+
+            self.assertEqual(OrmQ.objects.using("queue").count(), 1)
+            self.assertFalse(OrmQ.objects.using("default").exists())
+            self.assertEqual(broker.queue_size(), 1)
+            ((ack_id, _),) = broker.dequeue()
+            self.assertEqual(broker.lock_size(), 1)
+            broker.acknowledge(ack_id)
+            self.assertFalse(OrmQ.objects.using("queue").exists())

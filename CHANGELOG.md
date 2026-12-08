@@ -8,7 +8,9 @@ and this project adheres to [Semantic Versioning](https://semver.org/spec/v2.0.0
 
 **Breaking release.** This fork now supports a single broker, the Django ORM broker. If you use the Redis, IronMQ, Amazon SQS or MongoDB broker, or a custom broker class, stay on `0.2.0` or use upstream [django-q2](https://github.com/django-q2/django-q2), which keeps all of them.
 
-Projects that already use the ORM broker have nothing to change: `orm` keeps working as before.
+Projects that already use the ORM broker have nothing to change: `orm` keeps working as before. If their `Q_CLUSTER` still carries a setting of a removed broker, they get a warning asking to remove it.
+
+A project with no broker setting at all was on the Redis broker of `localhost`. It can not be told apart from one that wants the new default, so it starts on the ORM broker without any error.
 
 ### Removed
 - **Breaking:** the Redis, IronMQ, Amazon SQS and MongoDB brokers (`django_q.brokers.redis_broker`, `django_q.brokers.ironmq`, `django_q.brokers.aws_sqs` and `django_q.brokers.mongo`).
@@ -17,8 +19,8 @@ Projects that already use the ORM broker have nothing to change: `orm` keeps wor
 - The optional dependencies that existed only for those brokers, also dropped from the `testing` extra: `redis`, `hiredis`, `django-redis`, `iron-mq`, `boto3` and `pymongo`.
 
 ### Changed
-- **Breaking:** the ORM broker is the broker, with no setting needed. `get_broker()` always returns `django_q.brokers.orm.ORM`; before, it fell back to Redis when no broker was configured. `orm` now defaults to `'default'` and only says which database holds the queue.
-- **Breaking:** a `Q_CLUSTER` that still has `redis`, `django_redis`, `iron_mq`, `sqs`, `mongo`, `mongo_db` or `broker_class` raises `ImproperlyConfigured` when the settings are loaded. The alternative was to ignore them and silently move the queue of an upgraded project to the database.
+- **Breaking:** the ORM broker is the broker, with no setting needed. `get_broker()` always returns `django_q.brokers.orm.ORM`; before, it fell back to Redis when no broker was configured. `orm` now defaults to `'default'`, also when it is set to `None`, and only says which database holds the queue.
+- **Breaking:** a `Q_CLUSTER` that selected a removed broker through `redis`, `django_redis`, `iron_mq`, `sqs`, `mongo`, `mongo_db` or `broker_class` raises `ImproperlyConfigured` when the settings are loaded. The alternative was to ignore them and silently move the queue of an upgraded project to the database. When `orm` was already the setting in effect, the leftover ones only produce a warning.
 - The cluster statistics are always kept in the Django cache framework. The Redis broker used to store them in Redis itself; every other broker already used the cache.
 - The Queued tasks page is always registered in the Django Admin. It used to be registered only when `orm` was set.
 

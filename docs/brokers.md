@@ -42,14 +42,19 @@ with transaction.atomic():
     async_task('orders.tasks.send_confirmation', order.pk)
 ```
 
-This only holds when both use the same database. With the queue in a database of its own, the task is committed independently of your data.
+This only holds when both use the same database.
+
+!!! warning "Transactions on another database"
+    Do not call `async_task` while a transaction is open on a database other than the one of the queue.
+    Before it queues a task outside a transaction, the broker closes the connections Django considers obsolete, and a connection in the middle of a transaction on another database is one of them: that transaction is discarded without an error.
+    This is a known limitation. It does not affect a transaction on the database of the queue itself.
 
 ### Delivery receipts
 
-The cluster does not remove a task from the queue when it takes it. It locks it for [retry](configure.md#retry) seconds and removes it only after the task has been processed and its result saved.
+The cluster does not remove a task from the queue when it takes it. It locks it for [retry](configure.md#retry) seconds and removes it only after a worker has processed the task and the monitor has handled its result.
 If that receipt does not arrive in time, because the cluster crashed, was killed or the task took too long, the task is presented again.
 
-A task that fails is not acknowledged either, unless [ack_failures](configure.md#ack_failures) is set, so it is retried until it succeeds or reaches [max_attempts](configure.md#max_attempts).
+A task that fails is not acknowledged either, unless [ack_failures](configure.md#ack_failures) is set, so it is presented again after [retry](configure.md#retry) seconds. [max_attempts](configure.md#max_attempts) limits how many times that happens.
 
 Some pointers:
 
@@ -80,7 +85,7 @@ It is not an extension point: there is no setting to plug in another one.
 | `delete_queue()` | Deletes the current queue from the broker. |
 | `queue_size()` | Returns the amount of messages in the queue that are ready to be taken. |
 | `lock_size()` | Returns the number of messages currently awaiting acknowledgement. |
-| `ping()` | Returns True if the broker can be reached. |
+| `ping()` | Always returns True: the queue has no connection of its own to check. |
 | `info()` | Shows the name of the broker and the database it uses. |
 
 ### brokers.get_broker()
