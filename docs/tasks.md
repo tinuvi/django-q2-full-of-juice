@@ -191,8 +191,6 @@ for i in range(50):
     async_task('math.modf', 2.5, broker=broker)
 ```
 
-If you are using [django-redis](https://github.com/niwinz/django-redis) and the Redis broker, you can [configure](configure.md#django_redis) Django Q2 to use its connection pool.
-
 ## Reference
 
 ### async_task()

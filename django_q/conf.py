@@ -7,6 +7,7 @@ from multiprocessing import cpu_count
 from warnings import warn
 
 from django.conf import settings
+from django.core.exceptions import ImproperlyConfigured
 from django.utils.translation import gettext_lazy as _
 
 from django_q.queues import Queue
@@ -44,6 +45,48 @@ except ModuleNotFoundError:
     prometheus_multiprocess = None
 
 
+# Settings of the brokers this fork no longer ships
+REMOVED_SETTINGS = (
+    "redis",
+    "django_redis",
+    "iron_mq",
+    "sqs",
+    "mongo",
+    "mongo_db",
+    "broker_class",
+)
+
+
+def check_removed_settings(conf: dict):
+    """
+    Only the ORM broker is left. A project that was on another broker must find out
+    when it starts, not by having its queue silently moved to the database. One
+    that was already on the ORM broker is only told to clean up.
+    """
+    removed = [name for name in REMOVED_SETTINGS if name in conf]
+    if not removed:
+        return
+    names = ", ".join(removed)
+    # the broker used to be chosen in this order, `orm` came fourth
+    was_on_another_broker = (
+        conf.get("broker_class")
+        or conf.get("iron_mq")
+        or isinstance(conf.get("sqs"), dict)
+        or not conf.get("orm")
+    )
+    if was_on_another_broker:
+        raise ImproperlyConfigured(
+            "Q_CLUSTER has settings of brokers that django-q2-full-of-juice no longer "
+            f"ships: {names}. Only the ORM broker is supported. Remove these "
+            "settings, or use upstream django-q2 "
+            "(https://github.com/django-q2/django-q2) to keep that broker."
+        )
+    warn(
+        "Q_CLUSTER has settings of brokers that django-q2-full-of-juice no longer "
+        f"ships: {names}. They are ignored, remove them."
+    )
+
+
 class Conf:
     """
     Configuration class
@@ -69,34 +112,16 @@ class Conf:
                 alt_conf.pop("cluster_name", None)
                 conf.update(alt_conf)
 
-    # Redis server configuration . Follows standard redis keywords
-    REDIS = conf.get("redis", {})
+    check_removed_settings(conf)
 
-    # Support for Django-Redis connections
+    # Alias of the database the ORM broker keeps its queue in
+    ORM = conf.get("orm") or "default"
 
-    DJANGO_REDIS = conf.get("django_redis", None)
-
-    # IronMQ broker
-    IRON_MQ = conf.get("iron_mq", None)
-
-    # SQS broker
-    SQS = conf.get("sqs", None)
-
-    # ORM broker
-    ORM = conf.get("orm", None)
-
-    # Custom broker class
-    BROKER_CLASS = conf.get("broker_class", None)
-
-    # Database Poll
+    # Seconds the pusher sleeps when the queue is empty
     POLL = conf.get("poll", 0.2)
 
-    # MongoDB broker
-    MONGO = conf.get("mongo", None)
-    MONGO_DB = conf.get("mongo_db", None)
-
-    # Name of the cluster or site. For when you run multiple sites on one redis server
-    # It's also the `salt` for signing OrmQ, and part of the Redis stats caching key
+    # Name of the cluster or site. For when several sites share one database or cache
+    # It's also the `salt` for signing OrmQ, and part of the stats caching key
     # For all clusters in one site, PREFIX should be the same value to be able to decrypt payloads
     PREFIX = conf.get("name", "default")
 
@@ -167,7 +192,7 @@ class Conf:
     # Maximum number of tasks that each cluster can work on
     QUEUE_LIMIT = conf.get("queue_limit", int(WORKERS) ** 2)
 
-    # Sets compression of redis packages
+    # Sets compression of the task packages
     COMPRESSED = conf.get("compress", False)
 
     # Number of tasks each worker can handle before it gets recycled.
@@ -187,7 +212,7 @@ class Conf:
     ACK_FAILURES = conf.get("ack_failures", False)
 
     # Number of seconds to wait for acknowledgement before retrying a task
-    # Only works with brokers that guarantee delivery. Defaults to 60 seconds.
+    # Defaults to 60 seconds.
     RETRY = conf.get("retry", 60)
 
     # Verify if retry and timeout settings are correct
@@ -199,8 +224,7 @@ class Conf:
             "for details."
         )
 
-    # Sets the amount of tasks the cluster will try to pop off the broker.
-    # If it supports bulk gets.
+    # Sets the amount of tasks the cluster will try to pop off the broker at once.
     BULK = conf.get("bulk", 1)
 
     # The Django Admin label for this app
@@ -229,7 +253,7 @@ class Conf:
     # Django itself should raise an error if it's not configured
     SECRET_KEY = settings.SECRET_KEY
 
-    # The redis stats key
+    # The cache key of the cluster stats
     Q_STAT = f"django_q:{PREFIX}:cluster"
 
     # Optional error reporting setup

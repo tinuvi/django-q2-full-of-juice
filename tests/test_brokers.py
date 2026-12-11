@@ -1,14 +1,152 @@
-import os
+import importlib.util
 import unittest
+import warnings
 from time import sleep
 from unittest.mock import patch
 
-from django.test import TransactionTestCase
+from django.conf import settings
+from django.core.exceptions import ImproperlyConfigured
+from django.db import transaction
+from django.test import SimpleTestCase, TransactionTestCase, override_settings
 
+import django_q.conf
 from django_q.brokers import Broker, get_broker
-from django_q.conf import Conf
-from django_q.humanhash import uuid
-from tests.settings import MONGO_HOST, REDIS_HOST
+from django_q.brokers.orm import ORM
+from django_q.conf import Conf, check_removed_settings
+from django_q.models import OrmQ
+from django_q.tasks import async_task
+
+REMOVED_BROKER_SETTINGS = (
+    "redis",
+    "django_redis",
+    "iron_mq",
+    "sqs",
+    "mongo",
+    "mongo_db",
+    "broker_class",
+)
+
+
+def load_conf():
+    """
+    Evaluates `django_q/conf.py` against the current settings, in a module of its
+    own: the `Conf` the rest of the suite uses is left alone.
+    """
+    spec = importlib.util.spec_from_file_location(
+        "django_q_conf_under_test", django_q.conf.__file__
+    )
+    module = importlib.util.module_from_spec(spec)
+    spec.loader.exec_module(module)
+    return module.Conf
+
+
+class OnlyBrokerTests(SimpleTestCase):
+    # a broker opens a connection to the database of the queue
+    databases = {"default"}
+
+    def test_get_broker_returns_the_orm_broker_without_any_broker_setting(self):
+        self.assertNotIn("orm", settings.Q_CLUSTER)
+
+        broker = get_broker()
+
+        self.assertIsInstance(broker, ORM)
+        self.assertEqual(broker.list_key, Conf.CLUSTER_NAME)
+        self.assertEqual(broker.info(), "ORM default")
+
+    def test_get_broker_takes_the_name_of_the_queue(self):
+        self.assertEqual(get_broker("another_queue").list_key, "another_queue")
+
+    def test_queue_lives_in_the_default_database_unless_told_otherwise(self):
+        with override_settings(Q_CLUSTER={"name": "no_broker_setting"}):
+            self.assertEqual(load_conf().ORM, "default")
+        with override_settings(Q_CLUSTER={"orm": None}):
+            self.assertEqual(load_conf().ORM, "default")
+        with override_settings(Q_CLUSTER={"orm": "queue"}):
+            self.assertEqual(load_conf().ORM, "queue")
+
+    def test_settings_of_the_removed_brokers_are_gone(self):
+        for name in (
+            "REDIS",
+            "DJANGO_REDIS",
+            "IRON_MQ",
+            "SQS",
+            "MONGO",
+            "MONGO_DB",
+            "BROKER_CLASS",
+        ):
+            with self.subTest(name=name):
+                self.assertFalse(hasattr(Conf, name))
+
+    def test_project_that_was_on_a_removed_broker_does_not_start(self):
+        # the names are spelled out: dropping one from the library must fail here
+        for name in REMOVED_BROKER_SETTINGS:
+            with self.subTest(name=name):
+                with override_settings(Q_CLUSTER={"name": "upgraded", name: "value"}):
+                    with self.assertRaisesMessage(ImproperlyConfigured, name):
+                        load_conf()
+
+    def test_setting_that_used_to_win_over_orm_is_refused_next_to_it(self):
+        cases = (
+            {"broker_class": "myapp.brokers.Custom"},
+            {"iron_mq": {"token": "x"}},
+            {"sqs": {}},
+        )
+        for removed in cases:
+            with self.subTest(removed=removed):
+                with self.assertRaises(ImproperlyConfigured):
+                    check_removed_settings({"orm": "default", **removed})
+
+    def test_project_already_on_the_orm_broker_is_only_told_to_clean_up(self):
+        cases = (
+            {"redis": {"host": "127.0.0.1", "port": 6379, "db": 0}},
+            {"django_redis": "default"},
+            {"mongo": {"host": "127.0.0.1"}, "mongo_db": "queue"},
+            # these never selected a broker with such values
+            {"broker_class": None},
+            {"iron_mq": None},
+            {"sqs": None},
+        )
+        for removed in cases:
+            with self.subTest(removed=removed):
+                q_cluster = {"name": "on_orm", "orm": "default", **removed}
+                with override_settings(Q_CLUSTER=q_cluster):
+                    with self.assertWarnsRegex(UserWarning, "They are ignored") as w:
+                        conf = load_conf()
+                self.assertEqual(conf.ORM, "default")
+                for name in removed:
+                    self.assertIn(name, str(w.warning))
+
+    def test_setting_of_a_removed_broker_in_the_selected_alt_cluster_is_refused(self):
+        q_cluster = {
+            "name": "main",
+            "ALT_CLUSTERS": {"long": {"redis": {"host": "localhost"}}},
+        }
+        with (
+            override_settings(Q_CLUSTER=q_cluster),
+            patch.dict("os.environ", {"Q_CLUSTER_NAME": "long"}),
+        ):
+            with self.assertRaisesMessage(ImproperlyConfigured, "redis"):
+                load_conf()
+
+    def test_error_names_every_removed_setting_and_where_to_go(self):
+        with self.assertRaises(ImproperlyConfigured) as raised:
+            check_removed_settings(
+                {"name": "upgraded", "sqs": {}, "broker_class": "x.Y", "retry": 60}
+            )
+
+        message = str(raised.exception)
+        self.assertIn("sqs, broker_class", message)
+        self.assertNotIn("retry", message)
+        self.assertIn("Only the ORM broker is supported", message)
+        self.assertIn("https://github.com/django-q2/django-q2", message)
+
+    def test_settings_of_the_orm_broker_are_accepted_in_silence(self):
+        with warnings.catch_warnings():
+            warnings.simplefilter("error")
+            check_removed_settings(
+                {"name": "kept", "orm": "default", "poll": 1, "bulk": 5, "retry": 60}
+            )
+            check_removed_settings({"name": "no_broker_setting"})
 
 
 class BrokerBaseTests(unittest.TestCase):
@@ -24,7 +162,8 @@ class BrokerBaseTests(unittest.TestCase):
         broker.acknowledge("test")
         broker.ping()
         broker.info()
-        # stats
+        # stats, without what the clusters of other tests left behind
+        broker.cache.delete(Conf.Q_STAT)
         self.assertIsNone(broker.get_stat("test_1"))
         broker.set_stat("test_1", "test", 3)
         self.assertEqual(broker.get_stat("test_1"), "test")
@@ -85,242 +224,52 @@ class BrokerBaseTests(unittest.TestCase):
             broker.set_stat(a_key, "state_a", 3)
             self.assertEqual(len(writes), 1)
 
-    def test_redis(self):
-        with patch.object(Conf, "DJANGO_REDIS", None):
-            broker = get_broker()
-            self.assertTrue(broker.ping())
-            self.assertIsNotNone(broker.info())
-            with patch.object(Conf, "REDIS", {"host": REDIS_HOST, "port": 7799}):
-                broker = get_broker()
-                with self.assertRaises(Exception):
-                    broker.ping()
-            with patch.object(Conf, "REDIS", f"redis://{REDIS_HOST}:7799"):
-                broker = get_broker()
-                with self.assertRaises(Exception):
-                    broker.ping()
-
-    def test_custom(self):
-        with patch.object(Conf, "BROKER_CLASS", "django_q.brokers.redis_broker.Redis"):
-            broker = get_broker()
-            self.assertTrue(broker.ping())
-            self.assertIsNotNone(broker.info())
-            self.assertEqual(broker.__class__.__name__, "Redis")
-
-    @unittest.skipUnless(
-        os.getenv("IRON_MQ_TOKEN"), reason="requires IronMQ credentials"
-    )
-    def test_ironmq(self):
-        iron_mq = {
-            "token": os.getenv("IRON_MQ_TOKEN"),
-            "project_id": os.getenv("IRON_MQ_PROJECT_ID"),
-        }
-        with patch.object(Conf, "IRON_MQ", iron_mq):
-            # check broker
-            broker = get_broker(list_key=uuid()[0])
-            self.assertTrue(broker.ping())
-            self.assertIsNotNone(broker.info())
-            # initialize the queue
-            broker.enqueue("test")
-            # clear before we start
-            broker.purge_queue()
-            self.assertEqual(broker.queue_size(), 0)
-            # async_task
-            broker.enqueue("test")
-            # dequeue
-            task = broker.dequeue()[0]
-            self.assertEqual(task[1], "test")
-            broker.acknowledge(task[0])
-            self.assertIsNone(broker.dequeue())
-            # delete job
-            task_id = broker.enqueue("test")
-            broker.delete(task_id)
-            self.assertIsNone(broker.dequeue())
-            # fail
-            task_id = broker.enqueue("test")
-            broker.fail(task_id)
-            # bulk test
-            for _ in range(5):
-                broker.enqueue("test")
-            with patch.object(Conf, "BULK", 5):
-                tasks = broker.dequeue()
-                for task in tasks:
-                    self.assertIsNotNone(task)
-                    broker.acknowledge(task[0])
-                # duplicate acknowledge
-                broker.acknowledge(task[0])
-            # delete queue
-            broker.enqueue("test")
-            broker.enqueue("test")
-            broker.purge_queue()
-            self.assertIsNone(broker.dequeue())
-            broker.delete_queue()
-
-    @unittest.skipUnless(
-        os.getenv("AWS_ACCESS_KEY_ID"), reason="requires AWS credentials"
-    )
-    def test_sqs(self):
-        sqs = {
-            "aws_region": os.getenv("AWS_REGION"),
-            "aws_access_key_id": os.getenv("AWS_ACCESS_KEY_ID"),
-            "aws_secret_access_key": os.getenv("AWS_SECRET_ACCESS_KEY"),
-            "receive_message_wait_time_seconds": 5,
-        }
-        with patch.object(Conf, "SQS", sqs):
-            # check broker
-            broker = get_broker(list_key="testing")
-            self.assertIn("receive_message_wait_time_seconds", Conf.SQS)
-            self.assertIn("aws_region", Conf.SQS)
-            self.assertTrue(broker.ping())
-            self.assertIsNotNone(broker.info())
-            self.assertEqual(broker.queue_size(), 0)
-            # async_task
-            broker.enqueue("test")
-            # dequeue
-            task = broker.dequeue()[0]
-            self.assertEqual(task[1], "test")
-            broker.acknowledge(task[0])
-            self.assertIsNone(broker.dequeue())
-            # Retry test
-            with patch.object(Conf, "RETRY", 1):
-                broker.enqueue("test")
-                sleep(2)
-                # Sometimes SQS is not linear
-                task = broker.dequeue()
-                if not task:
-                    self.skipTest("SQS being weird")
-                task = task[0]
-                self.assertGreater(len(task), 0)
-                broker.acknowledge(task[0])
-                sleep(2)
-            # delete job
-            with patch.object(Conf, "RETRY", 60):
-                broker.enqueue("test")
-                sleep(1)
-                task = broker.dequeue()
-                if not task:
-                    self.skipTest("SQS being weird")
-                task_id = task[0][0]
-                broker.delete(task_id)
-                self.assertIsNone(broker.dequeue())
-                # fail
-                broker.enqueue("test")
-                while task is None:
-                    task = broker.dequeue()[0]
-                broker.fail(task[0][0])
-            # bulk test
-            for _ in range(10):
-                broker.enqueue("test")
-            with patch.object(Conf, "BULK", 12):
-                tasks = broker.dequeue()
-                for task in tasks:
-                    self.assertIsNotNone(task)
-                    broker.acknowledge(task[0])
-                # duplicate acknowledge
-                broker.acknowledge(task[0])
-                self.assertEqual(broker.lock_size(), 0)
-            # delete queue
-            broker.enqueue("test")
-            broker.purge_queue()
-            broker.delete_queue()
-
 
 class BrokerDBTests(TransactionTestCase):
     def test_orm(self):
-        with patch.object(Conf, "ORM", "default"):
-            # check broker
-            broker = get_broker(list_key="orm_test")
-            self.assertTrue(broker.ping())
-            self.assertIsNotNone(broker.info())
-            # clear before we start
-            broker.delete_queue()
-            # async_task
+        # no broker setting at all: the suite never sets `orm`
+        self.assertNotIn("orm", settings.Q_CLUSTER)
+        # check broker
+        broker = get_broker(list_key="orm_test")
+        self.assertIsInstance(broker, ORM)
+        self.assertTrue(broker.ping())
+        self.assertIsNotNone(broker.info())
+        # clear before we start
+        broker.delete_queue()
+        # async_task
+        broker.enqueue("test")
+        self.assertEqual(broker.queue_size(), 1)
+        # dequeue
+        task = broker.dequeue()[0]
+        self.assertEqual(task[1], "test")
+        broker.acknowledge(task[0])
+        self.assertEqual(broker.queue_size(), 0)
+        # Retry test
+        with patch.object(Conf, "RETRY", 1):
             broker.enqueue("test")
             self.assertEqual(broker.queue_size(), 1)
-            # dequeue
-            task = broker.dequeue()[0]
-            self.assertEqual(task[1], "test")
-            broker.acknowledge(task[0])
+            broker.dequeue()
             self.assertEqual(broker.queue_size(), 0)
-            # Retry test
-            with patch.object(Conf, "RETRY", 1):
-                broker.enqueue("test")
-                self.assertEqual(broker.queue_size(), 1)
-                broker.dequeue()
-                self.assertEqual(broker.queue_size(), 0)
-                sleep(1.5)
-                self.assertEqual(broker.queue_size(), 1)
-                task = broker.dequeue()[0]
-                self.assertEqual(broker.queue_size(), 0)
-                broker.acknowledge(task[0])
-                sleep(1.5)
-                self.assertEqual(broker.queue_size(), 0)
-            # delete job
-            task_id = broker.enqueue("test")
-            broker.delete(task_id)
-            self.assertIsNone(broker.dequeue())
-            # fail
-            task_id = broker.enqueue("test")
-            broker.fail(task_id)
-            # bulk test
-            for _ in range(5):
-                broker.enqueue("test")
-            with patch.object(Conf, "BULK", 5):
-                tasks = broker.dequeue()
-                self.assertEqual(broker.lock_size(), Conf.BULK)
-                for task in tasks:
-                    self.assertIsNotNone(task)
-                    broker.acknowledge(task[0])
-                # test lock size
-                self.assertEqual(broker.lock_size(), 0)
-                # test duplicate acknowledge
-                broker.acknowledge(task[0])
-            # delete queue
-            broker.enqueue("test")
-            broker.enqueue("test")
-            broker.delete_queue()
-            self.assertEqual(broker.queue_size(), 0)
-
-    def test_mongo(self):
-        with patch.object(Conf, "MONGO", {"host": MONGO_HOST, "port": 27017}):
-            # check broker
-            broker = get_broker(list_key="mongo_test")
-            self.assertTrue(broker.ping())
-            self.assertIsNotNone(broker.info())
-            # clear before we start
-            broker.delete_queue()
-            # async_task
-            broker.enqueue("test")
+            sleep(1.5)
             self.assertEqual(broker.queue_size(), 1)
-            # dequeue
             task = broker.dequeue()[0]
-            self.assertEqual(task[1], "test")
-            broker.acknowledge(task[0])
             self.assertEqual(broker.queue_size(), 0)
-            # Retry test
-            with patch.object(Conf, "RETRY", 1):
-                broker.enqueue("test")
-                self.assertEqual(broker.queue_size(), 1)
-                broker.dequeue()
-                self.assertEqual(broker.queue_size(), 0)
-                sleep(1.5)
-                self.assertEqual(broker.queue_size(), 1)
-                task = broker.dequeue()[0]
-                self.assertEqual(broker.queue_size(), 0)
-                broker.acknowledge(task[0])
-                sleep(1.5)
-                self.assertEqual(broker.queue_size(), 0)
-            # delete job
-            task_id = broker.enqueue("test")
-            broker.delete(task_id)
-            self.assertIsNone(broker.dequeue())
-            # fail
-            task_id = broker.enqueue("test")
-            broker.fail(task_id)
-            # bulk test
-            for _ in range(5):
-                broker.enqueue("test")
-            tasks = [broker.dequeue()[0] for _ in range(5)]
-            self.assertEqual(broker.lock_size(), 5)
+            broker.acknowledge(task[0])
+            sleep(1.5)
+            self.assertEqual(broker.queue_size(), 0)
+        # delete job
+        task_id = broker.enqueue("test")
+        broker.delete(task_id)
+        self.assertIsNone(broker.dequeue())
+        # fail
+        task_id = broker.enqueue("test")
+        broker.fail(task_id)
+        # bulk test
+        for _ in range(5):
+            broker.enqueue("test")
+        with patch.object(Conf, "BULK", 5):
+            tasks = broker.dequeue()
+            self.assertEqual(broker.lock_size(), Conf.BULK)
             for task in tasks:
                 self.assertIsNotNone(task)
                 broker.acknowledge(task[0])
@@ -328,9 +277,52 @@ class BrokerDBTests(TransactionTestCase):
             self.assertEqual(broker.lock_size(), 0)
             # test duplicate acknowledge
             broker.acknowledge(task[0])
-            # delete queue
-            broker.enqueue("test")
-            broker.enqueue("test")
-            broker.purge_queue()
-            broker.delete_queue()
-            self.assertEqual(broker.queue_size(), 0)
+        # delete queue
+        broker.enqueue("test")
+        broker.enqueue("test")
+        broker.delete_queue()
+        self.assertEqual(broker.queue_size(), 0)
+
+
+class TransactionalEnqueueTests(TransactionTestCase):
+    def setUp(self):
+        self.broker = get_broker("transactional_enqueue_test")
+
+    def test_task_queued_in_a_transaction_that_rolls_back_was_never_queued(self):
+        with self.assertRaisesMessage(RuntimeError, "undo"):
+            with transaction.atomic():
+                async_task("math.copysign", 1, -1, broker=self.broker)
+                # part of the transaction of the caller
+                self.assertEqual(self.broker.queue_size(), 1)
+                raise RuntimeError("undo")
+
+        self.assertEqual(self.broker.queue_size(), 0)
+        self.assertFalse(OrmQ.objects.exists())
+
+    def test_task_queued_in_a_transaction_is_delivered_after_the_commit(self):
+        with transaction.atomic():
+            task_id = async_task("math.copysign", 1, -1, broker=self.broker)
+
+        self.assertEqual(self.broker.queue_size(), 1)
+        ((ack_id, package),) = self.broker.dequeue()
+        self.assertEqual(OrmQ.objects.get(pk=ack_id).task_id(), task_id)
+        self.assertEqual(package, OrmQ.objects.get(pk=ack_id).payload)
+
+
+class QueueDatabaseTests(TransactionTestCase):
+    databases = {"default", "queue"}
+
+    def test_orm_setting_says_which_database_holds_the_queue(self):
+        with patch.object(Conf, "ORM", "queue"):
+            broker = get_broker("queue_database_test")
+            self.assertEqual(broker.info(), "ORM queue")
+
+            async_task("math.copysign", 1, -1, broker=broker)
+
+            self.assertEqual(OrmQ.objects.using("queue").count(), 1)
+            self.assertFalse(OrmQ.objects.using("default").exists())
+            self.assertEqual(broker.queue_size(), 1)
+            ((ack_id, _),) = broker.dequeue()
+            self.assertEqual(broker.lock_size(), 1)
+            broker.acknowledge(ack_id)
+            self.assertFalse(OrmQ.objects.using("queue").exists())

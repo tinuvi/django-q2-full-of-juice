@@ -1,4 +1,7 @@
 import os
+import tempfile
+
+import django
 
 BASE_DIR = os.path.dirname(os.path.dirname(os.path.abspath(__file__)))
 
@@ -21,7 +24,6 @@ INSTALLED_APPS = (
     "django.contrib.messages",
     "django.contrib.staticfiles",
     "django_q",
-    "django_redis",
 )
 
 
@@ -53,11 +55,35 @@ TEMPLATES = [
 ]
 
 
+# Where the suite keeps what its processes share. Not inside the repository: it is
+# often a bind mount, slow for SQLite and a place where a crashed run leaves files.
+TEST_DATA_DIR = os.path.join(tempfile.gettempdir(), "django_q_tests")
+os.makedirs(TEST_DATA_DIR, exist_ok=True)
+
+# the processes of a cluster write to the same file as the test
+SQLITE_OPTIONS = {"timeout": 30}
+if django.VERSION >= (5, 1):
+    # wait for the write lock when a transaction starts, instead of failing when
+    # a transaction that began by reading needs it
+    SQLITE_OPTIONS["transaction_mode"] = "IMMEDIATE"
+
 DATABASES = {
     "default": {
         "ENGINE": "django.db.backends.sqlite3",
         "NAME": os.path.join(BASE_DIR, "db.sqlite3"),
-    }
+        "OPTIONS": SQLITE_OPTIONS,
+        "TEST": {
+            # a file, not memory: the clusters the tests fork read their queue from it
+            "NAME": os.path.join(TEST_DATA_DIR, "test_db.sqlite3"),
+        },
+    },
+    # only used by the tests of the `orm` setting
+    "queue": {
+        "ENGINE": "django.db.backends.sqlite3",
+        "NAME": os.path.join(TEST_DATA_DIR, "queue.sqlite3"),
+        "OPTIONS": SQLITE_OPTIONS,
+        "TEST": {"NAME": os.path.join(TEST_DATA_DIR, "test_queue.sqlite3")},
+    },
 }
 
 DEFAULT_AUTO_FIELD = "django.db.models.BigAutoField"
@@ -89,19 +115,14 @@ LOGGING = {
 
 STATIC_URL = "/static/"
 
-REDIS_HOST = os.environ.get("REDIS_HOST", "redis")
-
-MONGO_HOST = os.environ.get("MONGO_HOST", "mongo")
-
-
+# The status of a cluster is read from the cache by other processes, so the cache
+# has to be shared across them. A file cache needs no extra service.
 CACHES = {
     "default": {
-        "BACKEND": "django_redis.cache.RedisCache",
-        "LOCATION": f"redis://{REDIS_HOST}:6379/0",
-        "OPTIONS": {
-            "CLIENT_CLASS": "django_redis.client.DefaultClient",
-            "PARSER_CLASS": "redis.connection.DefaultParser",
-        },
+        "BACKEND": "django.core.cache.backends.filebased.FileBasedCache",
+        "LOCATION": os.path.join(TEST_DATA_DIR, "cache"),
+        # never cull: it would drop entries the tests still wait for
+        "OPTIONS": {"MAX_ENTRIES": 1_000_000},
     }
 }
 
@@ -110,8 +131,6 @@ Q_CLUSTER = {
     "cpu_affinity": 1,
     "testing": True,
     "log_level": "DEBUG",
-    "django_redis": "default",
-    "redis": f"redis://{REDIS_HOST}:6379/0",
 }
 
 # Default test runner; overridden on the CLI when running with xmlrunner.

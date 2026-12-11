@@ -60,12 +60,13 @@ Everything the library provides, at a glance. **How you get it** points at the A
 | Exit instead of hanging after an abnormal process death | 🧩 | `Q_CLUSTER={"exit_on_abnormal_death": True}` (needs a supervisor that restarts the cluster) |
 | Compressed payloads | 🧩 | `Q_CLUSTER={"compress": True}` |
 
-### Brokers
+### Broker
 
 | Capability | Status | How you get it |
 |---|---|---|
-| Redis · IronMQ · Amazon SQS · MongoDB · Django ORM | ✅ | `Q_CLUSTER={"redis": {...}}` (or `orm` / `sqs` / `mongo` / `iron_mq`) |
-| Custom broker class | ✅ | `Q_CLUSTER={"broker_class": "path.to.Broker"}` |
+| Django ORM broker, the only one | ⚙️ | automatic; `Q_CLUSTER={"orm": "alias"}` to keep the queue in another database |
+| Transactional enqueue | ⚙️ | call `async_task(...)` inside `transaction.atomic()` on the database of the queue |
+| Redelivery of tasks that were not acknowledged | ⚙️ | automatic, after `Q_CLUSTER={"retry": 90}` seconds |
 | Multiple clusters / queues on one backend | ✅ | `async_task(..., cluster="x")` / `ALT_CLUSTERS` |
 
 ### Operations & observability
@@ -112,6 +113,7 @@ See the [package documentation](https://github.com/tinuvi/opentelemetry-instrume
 
 - Dropped support for Disque (hasn't been updated in a long time)
 - Dropped Redis, Arrow and Blessed dependencies
+- Supports the Django ORM broker only: the Redis, IronMQ, Amazon SQS and MongoDB brokers were removed, use upstream [django-q2](https://github.com/django-q2/django-q2) if you need one of them
 - Updated all current dependencies
 - Added tests for Django 4.x and 5.x
 - Added Turkish language
@@ -130,13 +132,9 @@ Tested with:
 - Python 3.12 to 3.13.
 - Django 5.0 to 6.0.
 
-## Brokers
+## Broker
 
-- [Redis](https://tinuvi.github.io/django-q2-full-of-juice/brokers/#redis)
-- [IronMQ](https://tinuvi.github.io/django-q2-full-of-juice/brokers/#ironmq)
-- [Amazon SQS](https://tinuvi.github.io/django-q2-full-of-juice/brokers/#amazon-sqs)
-- [MongoDB](https://tinuvi.github.io/django-q2-full-of-juice/brokers/#mongodb)
-- [Django ORM](https://tinuvi.github.io/django-q2-full-of-juice/brokers/#django-orm)
+- [Django ORM](https://tinuvi.github.io/django-q2-full-of-juice/brokers/#django-orm), the only broker: the queue is a table in your database, with nothing else to install or run.
 
 ## Installation
 
@@ -161,7 +159,7 @@ Tested with:
   python manage.py migrate
   ```
 
-- Choose a message [broker](https://tinuvi.github.io/django-q2-full-of-juice/brokers/), configure and install the appropriate client library.
+- Configure a [cache](https://tinuvi.github.io/django-q2-full-of-juice/configure/#cache) shared by your processes if you want to monitor the cluster. The [broker](https://tinuvi.github.io/django-q2-full-of-juice/brokers/) needs no setup: the queue lives in your database.
 
 Read the full documentation at [https://tinuvi.github.io/django-q2-full-of-juice/](https://tinuvi.github.io/django-q2-full-of-juice/)
 
@@ -181,11 +179,7 @@ Q_CLUSTER = {
     'save_limit': 250,
     'queue_limit': 500,
     'label': 'Django Q',
-    'redis': {
-        'host': '127.0.0.1',
-        'port': 6379,
-        'db': 0,
-    }
+    'orm': 'default',
 }
 ```
 

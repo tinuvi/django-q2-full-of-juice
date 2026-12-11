@@ -1,8 +1,8 @@
 """Minimal Django settings for the django-q2 sample project.
 
-Uses the ORM broker so the sample stack stays single-image — no Redis or
-external broker required. The web and worker containers share a SQLite file
-via a docker volume.
+The queue lives in the database, so the sample stack stays single-image with
+no external service. The web and worker containers share a SQLite file via a
+docker volume.
 """
 
 import os
@@ -54,7 +54,7 @@ DATABASES = {
 # so the worker processes that finish each sub-task can't see each other's
 # intermediate results and the iter result never lands. A file-backed cache
 # inside the shared SAMPLE_DATA_DIR volume is the simplest cross-process option
-# that works without standing up Redis.
+# that needs no extra service.
 CACHES = {
     "default": {
         "BACKEND": "django.core.cache.backends.filebased.FileBasedCache",

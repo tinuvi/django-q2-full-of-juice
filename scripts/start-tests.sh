@@ -9,7 +9,7 @@ REPORTS_FOLDER_PATH=tests-reports
 
 # Run the following: docker compose run --rm integration-tests bash
 # Then you can explore the options by issuing: coverage run manage.py test --help
-coverage run manage.py test --verbosity 2 --durations 10 --timing --testrunner=xmlrunner.extra.djangotestrunner.XMLTestRunner
+coverage run manage.py test --noinput --verbosity 2 --durations 10 --timing --testrunner=xmlrunner.extra.djangotestrunner.XMLTestRunner
 # `combine` is a no-op when not running with --parallel but harmless and keeps the
 # downstream `coverage report/html/xml` invocations identical to the parallel layout.
 coverage combine || true

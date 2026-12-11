@@ -59,9 +59,6 @@ MULTIPLE_APPS_DATABASES = {
 
 class SchedulerTests(TransactionTestCase):
     def setUp(self):
-        self.django_redis_patch = patch.object(Conf, "DJANGO_REDIS", "default")
-        self.django_redis_patch.start()
-        self.addCleanup(self.django_redis_patch.stop)
         self.broker: Broker = get_broker()
 
     def test_scheduler_daylight_saving_time_daily(self):
@@ -379,11 +376,6 @@ class SchedulerTests(TransactionTestCase):
 
 
 class SchedulerOrmTests(TransactionTestCase):
-    def setUp(self):
-        self.orm_patch = patch.object(Conf, "ORM", "default")
-        self.orm_patch.start()
-        self.addCleanup(self.orm_patch.stop)
-
     @override_settings(
         DATABASE_ROUTERS=REPLICA_DATABASE_ROUTERS, DATABASES=REPLICA_DATABASES
     )
@@ -438,9 +430,6 @@ class SchedulerSaveTests(TestCase):
 
 class SchedulerSaveDirectDBTests(TransactionTestCase):
     def setUp(self):
-        self.django_redis_patch = patch.object(Conf, "DJANGO_REDIS", "default")
-        self.django_redis_patch.start()
-        self.addCleanup(self.django_redis_patch.stop)
         self.broker = get_broker()
 
     def test_schedule_save_direct_db(self):

@@ -15,7 +15,7 @@ Pass `--run-once` to render a single snapshot and exit instead of refreshing con
 
 ![](assets/monitor.png)
 
-For all broker types except the Redis broker, the monitor utilizes Django's cache framework to store statistics of running clusters.
+The monitor utilizes Django's cache framework to store statistics of running clusters, see [cache](configure.md#cache).
 This can be any type of cache backend as long as it can be shared among Django instances. For this reason, the local memory backend will not work.
 
 ## Legend
@@ -86,7 +86,7 @@ Average execution time (`Avg time`) is calculated in seconds over the last 24 ho
 
 Since some of these numbers are based on what is available in your tasks database, limiting or disabling the result backend will skew them.
 
-Like with the monitor, these statistics come from a Redis server or Django's cache framework. So make sure you have either one configured.
+Like with the monitor, these statistics come from Django's cache framework. So make sure you have it configured.
 
 To print out the current configuration run:
 

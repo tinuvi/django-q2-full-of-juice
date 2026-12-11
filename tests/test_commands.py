@@ -1,8 +1,10 @@
 from django.core.management import call_command
-from django.test import TestCase
+from django.test import TransactionTestCase
 
 
-class CommandsTests(TestCase):
+class CommandsTests(TransactionTestCase):
+    # not a TestCase: the cluster `qcluster` forks would inherit the open
+    # transaction of the test and, with it, a database connection it can not use
     def test_qcluster(self):
         call_command("qcluster", run_once=True)
 

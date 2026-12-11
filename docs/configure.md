@@ -14,10 +14,7 @@ Q_CLUSTER = {
     'queue_limit': 500,
     'cpu_affinity': 1,
     'label': 'Django Q2',
-    'redis': {
-        'host': '127.0.0.1',
-        'port': 6379,
-        'db': 0, },
+    'orm': 'default',
     'ALT_CLUSTERS': {
         'long': {
             'timeout': 3000,
@@ -37,8 +34,8 @@ All configuration settings are optional:
 <a id="name"></a>
 ## name
 
-Used to differentiate between projects using the same broker.
-On most broker types this will be used as the queue name.
+Used to differentiate between projects that share a database or a cache.
+It is also the name of the queue, unless [cluster_name](#cluster_name) is set.
 Defaults to `'default'`.
 
 !!! note
@@ -102,12 +99,12 @@ Limit the number of retry attempts for failed tasks. Set to 0 for infinite retri
 <a id="retry"></a>
 ## retry
 
-The number of seconds a broker will wait for a cluster to finish a task, before it's presented again.
-Only works with brokers that support delivery receipts. Defaults to 60.
+The number of seconds the [broker](brokers.md) will wait for a cluster to finish a task, before it's presented again.
+Defaults to 60.
 
 The value must be bigger than the time it takes to complete longest task, i.e. [timeout](#timeout) must be less than retry value and all tasks must complete
 in less time than the selected retry time. If this does not hold, i.e. the retry value is less than timeout or less than it takes to finish a task,
-Django-Q2 will start the task again if the used broker supports receipts.
+Django-Q2 will start the task again.
 
 For example, with the following code
 
@@ -187,7 +184,7 @@ What happens then:
 - The sentinel exits within 10 seconds of noticing the death, and `python manage.py qcluster` exits with code `70`.
 
 Everything the cluster held in memory goes with it: tasks that were running in other workers, tasks the pusher had already taken from the broker (up to [queue_limit](#queue_limit)) and results the monitor had not saved yet.
-Brokers with delivery receipts hand those tasks out again after [retry](#retry) seconds. The Redis broker has no receipts, so they are lost, as with any other crash of the cluster.
+None of them was acknowledged, so the [broker](brokers.md) hands those tasks out again after [retry](#retry) seconds.
 
 With this option enabled the `qcluster` command reports how the cluster ended:
 
@@ -237,115 +234,13 @@ The default behavior for schedules that didn't run while a cluster was down, is 
 You can override this behavior by setting `catch_up` to `False`. This will make those schedules run only once when the cluster starts and normal scheduling resumes.
 Defaults to `True`.
 
-<a id="redis_configuration"></a>
-## redis
-
-Connection settings for Redis. Defaults:
-
-```python
-# redis defaults
-Q_CLUSTER = {
-    'redis': {
-        'host': 'localhost',
-        'port': 6379,
-        'db': 0,
-        'password': None,
-        'socket_timeout': None,
-        'charset': 'utf-8',
-        'errors': 'strict',
-        'unix_socket_path': None
-    }
-}
-```
-
-It's also possible to use a Redis connection URI:
-
-```python
-Q_CLUSTER = {
-    'redis': 'redis://h:asdfqwer1234asdf@ec2-111-1-1-1.compute-1.amazonaws.com:111'
-}
-```
-
-For more information on these settings please refer to the [Redis-py](https://github.com/redis/redis-py) documentation
-
-<a id="django_redis"></a>
-## django_redis
-
-If you are already using [django-redis](https://github.com/niwinz/django-redis) for your caching, you can take advantage of its excellent connection backend by supplying the name
-of the cache connection you want to use instead of a direct Redis connection:
-
-```python
-# example django-redis connection
-Q_CLUSTER = {
-    'name': 'DJRedis',
-    'workers': 4,
-    'timeout': 90,
-    'django_redis': 'default'
-}
-```
-
-!!! tip
-    Django Q2 uses your `SECRET_KEY` to sign task packages and prevent task crossover. So make sure you have it set up in your Django settings.
-
-<a id="ironmq_configuration"></a>
-## iron_mq
-
-Connection settings for IronMQ:
-
-```python
-# example IronMQ connection
-
-Q_CLUSTER = {
-    'name': 'IronBroker',
-    'workers': 8,
-    'timeout': 30,
-    'retry': 60,
-    'queue_limit': 50,
-    'bulk': 10,
-    'iron_mq': {
-        'host': 'mq-aws-us-east-1.iron.io',
-        'token': 'Et1En7.....0LuW39Q',
-        'project_id': '500f7b....b0f302e9'
-    }
-}
-```
-
-All connection keywords are supported. See the [iron-mq](https://github.com/iron-io/iron_mq_python#configure) library for more info
-
-<a id="sqs_configuration"></a>
-## sqs
-
-To use Amazon SQS as a broker you need to provide the AWS region and credentials either via the config, or any other boto3 configuration method:
-
-```python
-# example SQS broker connection
-
-Q_CLUSTER = {
-    'name': 'SQSExample',
-    'workers': 4,
-    'timeout': 60,
-    'retry': 90,
-    'queue_limit': 100,
-    'bulk': 5,
-    'sqs': {
-        'aws_region': 'us-east-1',  # optional
-        'aws_access_key_id': 'ac-Idr.....YwflZBaaxI',  # optional
-        'aws_secret_access_key': '500f7b....b0f302e9'  # optional
-    }
-}
-```
-
-Please make sure these credentials have proper SQS access.
-
-Amazon SQS only supports a bulk setting between 1 and 10, with the total payload not exceeding 256kb.
-
 <a id="orm_configuration"></a>
 ## orm
 
-If you want to use Django's database backend as a message broker, set the `orm` keyword to the database connection you want it to use:
+The alias of the database the [broker](brokers.md) keeps the queue in. Defaults to `'default'`, so a project with a single database has nothing to set:
 
 ```python
-# example ORM broker connection
+# example with the queue in a database of its own
 
 Q_CLUSTER = {
     'name': 'DjangORM',
@@ -354,81 +249,42 @@ Q_CLUSTER = {
     'retry': 120,
     'queue_limit': 50,
     'bulk': 10,
-    'orm': 'default'
+    'orm': 'queue'
 }
 ```
 
-Using the Django ORM backend will also enable the Queued Tasks table in the Admin.
-
-If you need better performance , you should consider using a different database backend than the main project.
+If you need better performance, consider a database other than the one of the main project.
 Set `orm` to the name of that database connection and make sure you run migrations on it using the `--database` option.
+Keep in mind that a task only joins the transaction of the code that queues it when both use the same database, and read the warning about transactions on another database in [transactional enqueue](brokers.md#transactional-enqueue) before you move the queue.
 
-<a id="mongo_configuration"></a>
-## mongo
+!!! warning "Settings of the removed brokers"
+    This fork ships the ORM broker only. `redis`, `django_redis`, `iron_mq`, `sqs`, `mongo`, `mongo_db` and `broker_class` are no longer settings.
 
-To use MongoDB as a message broker you simply provide the connection information in a dictionary:
+    - A project that was on one of those brokers and still has its settings in `Q_CLUSTER` fails to start with `ImproperlyConfigured`, instead of having its queue silently moved to the database.
+    - A project that was already on the ORM broker and merely carries one of them, e.g. a `redis` block next to `orm`, starts with a warning that says they are ignored.
+    - A project with no broker setting at all used the Redis broker on `localhost`. Nothing tells it apart from one that wants the new default, so it starts on the ORM broker.
 
-```python
-# example MongoDB broker connection
-
-Q_CLUSTER = {
-    'name': 'MongoDB',
-    'workers': 8,
-    'timeout': 60,
-    'retry': 70,
-    'queue_limit': 100,
-    'mongo': {
-        'host': '127.0.0.1',
-        'port': 27017
-    }
-}
-```
-
-The `mongo` dictionary can contain any of the parameters exposed by pymongo's [MongoClient](https://pymongo.readthedocs.io/en/stable/api/pymongo/mongo_client.html#pymongo.mongo_client.MongoClient)
-If you want to use a mongodb uri, you can supply it as the `host` parameter.
-
-## mongo_db
-
-When using the MongoDB broker you can optionally provide a database name to use for the queues.
-Defaults to default database if available, otherwise `django-q`
-
-<a id="broker_class"></a>
-## broker_class
-
-You can use a custom broker class for your cluster workers:
-
-```python
-# example Custom broker class connection
-
-Q_CLUSTER = {
-    'name': 'Custom',
-    'workers': 8,
-    'timeout': 60,
-    'broker_class': 'myapp.broker.CustomBroker'
-}
-```
-
-Make sure your `CustomBroker` class inherits from either the base `Broker` class or one of its children.
+    If you need one of those brokers, use upstream [django-q2](https://github.com/django-q2/django-q2).
 
 <a id="bulk"></a>
 ## bulk
 
-Sets the number of messages each cluster tries to get from the broker per call. Setting this on supported brokers can improve performance.
-Especially HTTP based or very high latency servers can benefit from bulk dequeue.
+Sets the number of messages each cluster tries to get from the broker per call. A higher number saves queries when the queue is busy.
 Keep in mind however that settings this too high can degrade performance with multiple clusters or very large task packages.
 
-Not supported by the default Redis broker.
 Defaults to `1`.
 
 ## poll
 
-Sets the queue polling interval for database brokers that don't have a blocking call. Currently only affects the ORM and MongoDB brokers.
+Sets the seconds the cluster waits before it asks the database again when the queue is empty.
 Defaults to `0.2` (seconds).
 
 ## cache
 
-For some brokers, you will need to set up the Django [cache framework](https://docs.djangoproject.com/en/stable/topics/cache/#setting-up-the-cache)
-to gather statistics for the monitor. You can indicate which cache to use by setting this value. Defaults to `default`.
+The cluster keeps its statistics in the Django [cache framework](https://docs.djangoproject.com/en/stable/topics/cache/#setting-up-the-cache), where the [monitor](monitor.md) and health checks read them.
+You can indicate which cache to use by setting this value. Defaults to `default`.
+
+The cache has to be shared by every process that reads those statistics. The local-memory cache, Django's default, is private to each process and will show no cluster at all.
 
 <a id="cached"></a>
 ## cached

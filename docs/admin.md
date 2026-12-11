@@ -86,6 +86,5 @@ Uses the `Schedule` model
 
 ## Queued tasks
 
-This admin view is only enabled when you use the [ORM broker](brokers.md#orm_broker) broker.
-It shows all tasks packages currently in the broker queue. The `lock` column shows the moment at which this package was picked up by the cluster and is used to determine whether it has expired or not.
+It shows all tasks packages currently in the queue of the [broker](brokers.md#orm_broker). The `lock` column shows the moment at which this package was picked up by the cluster and is used to determine whether it has expired or not.
 For development purposes you can edit and delete queued tasks from here.
