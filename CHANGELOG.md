@@ -4,7 +4,7 @@ All notable changes to this project will be documented in this file.
 The format is based on [Keep a Changelog](https://keepachangelog.com/en/1.0.0/),
 and this project adheres to [Semantic Versioning](https://semver.org/spec/v2.0.0.html).
 
-## [0.3.0] (unreleased)
+## [0.3.0](https://github.com/tinuvi/django-q2-full-of-juice/tree/0.3.0) (2026-12-11)
 
 **Breaking release.** This fork now supports a single broker, the Django ORM broker. If you use the Redis, IronMQ, Amazon SQS or MongoDB broker, or a custom broker class, stay on `0.2.0` or use upstream [django-q2](https://github.com/django-q2/django-q2), which keeps all of them.
 
