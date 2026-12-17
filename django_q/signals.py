@@ -38,6 +38,16 @@ post_spawn = Signal()
 # args: task
 pre_enqueue = Signal()
 
+# args: task, exc_info
+# Paired with `pre_enqueue`: fires once for every `pre_enqueue`, when the call
+# to `async_task` that sent it is about to return or raise. `task` is the same
+# dictionary `pre_enqueue` received. `exc_info` is `None` when the task was
+# queued (or ran, in sync mode), otherwise the `(type, value, traceback)`
+# triple of the exception that is leaving `async_task`. It lets observers time
+# the publish, and close what they opened on `pre_enqueue`, without wrapping
+# `async_task`.
+post_enqueue = Signal()
+
 # args: func, task
 pre_execute = Signal()
 

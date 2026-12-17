@@ -180,6 +180,7 @@ export interface HookAuditState {
 
 export interface SignalCounts {
   pre_enqueue: number;
+  post_enqueue: number;
   pre_execute: number;
   post_execute: number;
   post_execute_in_worker: number;

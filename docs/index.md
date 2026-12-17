@@ -97,7 +97,7 @@ Everything the library provides, at a glance. **How you get it** points at the A
 | Management CLI: `qcluster` / `qmonitor` / `qmemory` / `qinfo` | ✅ | `python manage.py qmonitor` |
 | Django Admin integration | ⚙️ | tasks & schedules visible in the Admin |
 | Pluggable error reporters (Sentry / Rollbar) | 🧩 | `Q_CLUSTER={"error_reporter": {...}}` + reporter plugin |
-| Lifecycle signals (`post_spawn`, `pre_enqueue`, `pre_execute`, `post_execute`, `post_execute_in_worker`) | ✅ | connect Django signals from [`django_q.signals`](signals.md) |
+| Lifecycle signals (`post_spawn`, `pre_enqueue`, `post_enqueue`, `pre_execute`, `post_execute`, `post_execute_in_worker`) | ✅ | connect Django signals from [`django_q.signals`](signals.md) |
 | Chain-progress signals (`pre_chain_progress` / `post_chain_progress`) | ✅ | carry cross-process context (e.g. OpenTelemetry) across chain links — see [Signals](signals.md) |
 | OpenTelemetry-style instrumentation | 🧩 | built on the signals above — see [OpenTelemetry](opentelemetry.md) |
 | Localized UI (English / German / Turkish / French) | ✅ | automatic via Django i18n |

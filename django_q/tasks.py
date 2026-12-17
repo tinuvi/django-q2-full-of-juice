@@ -1,6 +1,7 @@
 """Provides task functionality."""
 
 # Standard
+import sys
 from multiprocessing import Value
 from time import sleep, time
 
@@ -14,7 +15,7 @@ from django_q.conf import Conf, logger
 from django_q.humanhash import uuid
 from django_q.models import Schedule, Task
 from django_q.queues import Queue
-from django_q.signals import pre_enqueue
+from django_q.signals import post_enqueue, pre_enqueue
 from django_q.signing import SignedPackage
 
 
@@ -65,17 +66,37 @@ def async_task(func, *args, **kwargs):
     # finalize
     task["kwargs"] = keywords
     task["started"] = timezone.now()
-    # signal it
-    pre_enqueue.send(sender="django_q", task=task)
-    # sign it
-    pack = SignedPackage.dumps(task)
-    if task.get("sync", False):
-        return _sync(pack)
-    # push it
-    enqueue_id = broker.enqueue(pack)
-    logger.info(f"Enqueued [{broker.list_key}] {enqueue_id}")
-    logger.debug(f"Pushed {tag}")
-    return task["id"]
+    exc_info = None
+    # the try starts before pre_enqueue: whatever happens from here on, the
+    # receivers of pre_enqueue get a post_enqueue to close what they opened
+    try:
+        # signal it
+        pre_enqueue.send(sender="django_q", task=task)
+        # sign it
+        pack = SignedPackage.dumps(task)
+        if task.get("sync", False):
+            return _sync(pack)
+        # push it
+        enqueue_id = broker.enqueue(pack)
+        logger.info("Enqueued [%s] %s", broker.list_key, enqueue_id)
+        logger.debug("Pushed %s", tag)
+        return task["id"]
+    except BaseException:
+        # not only Exception: a timeout raised into this thread, or an
+        # interrupt, also ends the attempt and has to be reported.
+        # Taken here and not in the finally block, where sys.exc_info() would
+        # also return an exception the caller is handling when it queues a task
+        # from an except block.
+        exc_info = sys.exc_info()
+        raise
+    finally:
+        try:
+            # send_robust: a receiver that fails must not turn a queued task
+            # into an error, nor replace the exception the caller has to see
+            post_enqueue.send_robust(sender="django_q", task=task, exc_info=exc_info)
+        finally:
+            # the traceback refers to this frame: drop it to leave no cycle
+            exc_info = None
 
 
 def schedule(func, *args, **kwargs):

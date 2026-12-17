@@ -1,0 +1,557 @@
+"""
+`pre_enqueue` and `post_enqueue` bracket every call to `async_task`.
+
+An observer opens something on the first and closes it on the second, so the
+second has to come once for every first: when the task is queued, when it runs
+inline in sync mode, and when the attempt fails.
+"""
+
+import gc
+import threading
+import types
+import weakref
+from datetime import timedelta
+from unittest.mock import patch
+
+from django.contrib.auth import get_user_model
+from django.test import TransactionTestCase
+from django.urls import reverse
+from django.utils import timezone
+
+import django_q.admin
+from django_q.brokers import get_broker
+from django_q.conf import Conf
+from django_q.humanhash import uuid
+from django_q.models import OrmQ, Schedule, Task
+from django_q.monitor import save_task
+from django_q.scheduler import scheduler
+from django_q.signals import (
+    post_chain_progress,
+    post_enqueue,
+    post_execute,
+    pre_chain_progress,
+    pre_enqueue,
+    pre_execute,
+)
+from django_q.signing import SignedPackage
+from django_q.tasks import (
+    AsyncTask,
+    Chain,
+    Iter,
+    async_chain,
+    async_iter,
+    async_task,
+    schedule,
+)
+from tests.tasks import TaskError
+
+
+class QueueIsGone(Exception):
+    pass
+
+
+class Interruption(BaseException):
+    """Stands for what is not an `Exception`: a timeout raised into the thread."""
+
+
+class EnqueueSignalsTestCase(TransactionTestCase):
+    def setUp(self):
+        self.broker = get_broker("enqueue_signals_test")
+        # what each signal sent, in the order it arrived
+        self.events = []
+        self.sent = []
+        self.listen(pre_enqueue, self.on_pre_enqueue)
+        self.listen(post_enqueue, self.on_post_enqueue)
+
+    def listen(self, signal, receiver):
+        signal.connect(receiver, weak=False)
+        self.addCleanup(signal.disconnect, receiver)
+
+    def on_pre_enqueue(self, **kwargs):
+        self.events.append(("pre_enqueue", kwargs["task"]["id"]))
+        self.sent.append(kwargs)
+
+    def on_post_enqueue(self, **kwargs):
+        self.events.append(("post_enqueue", kwargs["task"]["id"]))
+        self.sent.append(kwargs)
+
+    def follow(self, signal, name):
+        """Adds another signal to `self.events`."""
+
+        def receiver(task, **kwargs):
+            self.events.append((name, task["id"]))
+
+        self.listen(signal, receiver)
+
+    def queued_tasks(self):
+        return [SignedPackage.loads(row.payload) for row in OrmQ.objects.all()]
+
+    def finished_task(self, **extra):
+        """A task as the monitor gets it from a worker."""
+        name, task_id = uuid()
+        return {
+            "id": task_id,
+            "name": name,
+            "func": "math.copysign",
+            "args": (1, -1),
+            "kwargs": {},
+            "started": timezone.now(),
+            "stopped": timezone.now(),
+            "success": True,
+            "result": -1.0,
+            **extra,
+        }
+
+
+class QueuedTaskTests(EnqueueSignalsTestCase):
+    def test_fires_once_after_the_task_is_in_the_queue(self):
+        queue_sizes = []
+        self.listen(pre_enqueue, lambda **kw: queue_sizes.append(OrmQ.objects.count()))
+        self.listen(post_enqueue, lambda **kw: queue_sizes.append(OrmQ.objects.count()))
+
+        task_id = async_task("math.copysign", 1, -1, broker=self.broker)
+
+        self.assertEqual(
+            self.events, [("pre_enqueue", task_id), ("post_enqueue", task_id)]
+        )
+        self.assertEqual(queue_sizes, [0, 1])
+
+    def test_carries_the_task_pre_enqueue_received_and_no_failure(self):
+        async_task("math.copysign", 1, -1, broker=self.broker)
+
+        before, after = self.sent
+        self.assertEqual(set(after), {"signal", "sender", "task", "exc_info"})
+        self.assertIs(after["signal"], post_enqueue)
+        self.assertEqual(after["sender"], "django_q")
+        self.assertIs(after["task"], before["task"])
+        self.assertIsNone(after["exc_info"])
+
+    def test_pre_enqueue_is_sent_as_before(self):
+        async_task("math.copysign", 1, -1, broker=self.broker)
+
+        before = self.sent[0]
+        self.assertEqual(set(before), {"signal", "sender", "task"})
+        self.assertIs(before["signal"], pre_enqueue)
+        self.assertEqual(before["sender"], "django_q")
+
+    def test_adds_no_key_to_the_task(self):
+        keys = []
+        self.listen(pre_enqueue, lambda task, **kw: keys.append(set(task)))
+        self.listen(post_enqueue, lambda task, **kw: keys.append(set(task)))
+
+        async_task("math.copysign", 1, -1, broker=self.broker)
+
+        expected = {"id", "name", "func", "args", "kwargs", "started"}
+        self.assertEqual(keys, [expected, expected])
+        (queued,) = self.queued_tasks()
+        self.assertEqual(set(queued), expected)
+
+    def test_what_a_pre_enqueue_receiver_wrote_is_queued_and_seen_afterwards(self):
+        def stamp(task, **kwargs):
+            task["stamped_by_observer"] = "before the signing"
+
+        self.listen(pre_enqueue, stamp)
+
+        async_task("math.copysign", 1, -1, broker=self.broker)
+
+        (queued,) = self.queued_tasks()
+        self.assertEqual(queued["stamped_by_observer"], "before the signing")
+        self.assertEqual(
+            self.sent[-1]["task"]["stamped_by_observer"], "before the signing"
+        )
+
+    def test_reports_no_failure_when_queued_while_the_caller_handles_another(self):
+        try:
+            raise KeyError("the caller recovers from this by queueing a task")
+        except KeyError:
+            async_task("math.copysign", 1, -1, broker=self.broker)
+
+        self.assertIsNone(self.sent[-1]["exc_info"])
+
+    def test_sends_neither_signal_when_it_fails_before_pre_enqueue(self):
+        with patch("django_q.tasks.get_broker", side_effect=QueueIsGone):
+            with self.assertRaises(QueueIsGone):
+                async_task("math.copysign", 1, -1)
+
+        self.assertEqual(self.events, [])
+
+
+class FailedEnqueueTests(EnqueueSignalsTestCase):
+    def assert_reported(self, raised, exc_type):
+        """The last signal is a post_enqueue carrying the exception the caller got."""
+        self.assertEqual(self.events[-1][0], "post_enqueue")
+        exc_info = self.sent[-1]["exc_info"]
+        self.assertEqual(len(exc_info), 3)
+        self.assertIs(exc_info[0], exc_type)
+        self.assertIs(exc_info[1], raised)
+        self.assertIsInstance(exc_info[2], types.TracebackType)
+
+    def test_reports_a_broker_that_fails_and_lets_the_caller_see_it(self):
+        failure = QueueIsGone("no database to write the task to")
+
+        with patch.object(self.broker, "enqueue", side_effect=failure):
+            with self.assertRaises(QueueIsGone) as raised:
+                async_task("math.copysign", 1, -1, broker=self.broker)
+
+        self.assertIs(raised.exception, failure)
+        self.assertEqual(
+            [name for name, _ in self.events], ["pre_enqueue", "post_enqueue"]
+        )
+        self.assert_reported(failure, QueueIsGone)
+        self.assertIs(self.sent[1]["task"], self.sent[0]["task"])
+        self.assertEqual(self.queued_tasks(), [])
+
+    def test_reports_a_task_that_can_not_be_signed(self):
+        not_picklable = threading.Lock()
+
+        with self.assertRaises(TypeError) as raised:
+            async_task("math.copysign", not_picklable, broker=self.broker)
+
+        self.assertEqual(
+            [name for name, _ in self.events], ["pre_enqueue", "post_enqueue"]
+        )
+        self.assert_reported(raised.exception, TypeError)
+        self.assertEqual(self.queued_tasks(), [])
+
+    def test_reports_a_pre_enqueue_receiver_that_fails(self):
+        failure = ValueError("an observer refused the task")
+        told_before = []
+
+        def refuse(**kwargs):
+            raise failure
+
+        # a receiver that raises keeps the ones after it from being called
+        self.listen(pre_enqueue, refuse)
+        self.listen(pre_enqueue, lambda task, **kw: told_before.append(task["id"]))
+
+        with self.assertRaises(ValueError) as raised:
+            async_task("math.copysign", 1, -1, broker=self.broker)
+
+        self.assertIs(raised.exception, failure)
+        self.assert_reported(failure, ValueError)
+        self.assertEqual(self.events.count(self.events[-1]), 1)
+        self.assertEqual(told_before, [])
+        self.assertEqual(self.queued_tasks(), [])
+
+    def test_reports_what_is_not_an_exception_subclass(self):
+        with patch.object(self.broker, "enqueue", side_effect=Interruption):
+            with self.assertRaises(Interruption) as raised:
+                async_task("math.copysign", 1, -1, broker=self.broker)
+
+        self.assertEqual(
+            [name for name, _ in self.events], ["pre_enqueue", "post_enqueue"]
+        )
+        self.assert_reported(raised.exception, Interruption)
+
+    def test_keeps_no_reference_to_the_failure(self):
+        """
+        The traceback refers to the frame of `async_task`. If that frame kept
+        the failure, only the garbage collector could free the two, together
+        with everything the frames of the caller hold.
+        """
+
+        def enqueue(pack):
+            raise QueueIsGone
+
+        self.broker.enqueue = enqueue
+        gc.collect()
+        gc.disable()
+        self.addCleanup(gc.enable)
+
+        try:
+            async_task("math.copysign", 1, -1, broker=self.broker)
+        except QueueIsGone as raised:
+            failure = weakref.ref(raised)
+        # the receivers of this test keep the failure too
+        self.sent.clear()
+
+        self.assertIsNone(failure())
+
+
+class FailingReceiverTests(EnqueueSignalsTestCase):
+    def setUp(self):
+        super().setUp()
+
+        def fail(**kwargs):
+            raise RuntimeError("an observer broke")
+
+        self.told_after_the_failing_receiver = []
+        self.listen(post_enqueue, fail)
+        self.listen(
+            post_enqueue,
+            lambda task, **kw: self.told_after_the_failing_receiver.append(task["id"]),
+        )
+
+    def test_queued_task_is_not_turned_into_an_error(self):
+        with self.assertLogs("django.dispatch", level="ERROR") as logs:
+            task_id = async_task("math.copysign", 1, -1, broker=self.broker)
+
+        self.assertEqual([task["id"] for task in self.queued_tasks()], [task_id])
+        self.assertEqual(self.told_after_the_failing_receiver, [task_id])
+        self.assertEqual(len(logs.records), 1)
+        self.assertIn("an observer broke", logs.output[0])
+
+    def test_failure_of_the_enqueue_is_not_replaced(self):
+        failure = QueueIsGone("no database to write the task to")
+
+        with patch.object(self.broker, "enqueue", side_effect=failure):
+            with self.assertLogs("django.dispatch", level="ERROR"):
+                with self.assertRaises(QueueIsGone) as raised:
+                    async_task("math.copysign", 1, -1, broker=self.broker)
+
+        self.assertIs(raised.exception, failure)
+        self.assertEqual(len(self.told_after_the_failing_receiver), 1)
+
+
+class SyncTaskTests(EnqueueSignalsTestCase):
+    def setUp(self):
+        super().setUp()
+        self.follow(pre_execute, "pre_execute")
+        self.follow(post_execute, "post_execute")
+
+    def test_fires_after_the_task_ran_inline(self):
+        task_id = async_task("tests.tasks.multiply", 2, 3, sync=True)
+
+        self.assertEqual(
+            self.events,
+            [
+                ("pre_enqueue", task_id),
+                ("pre_execute", task_id),
+                ("post_execute", task_id),
+                ("post_enqueue", task_id),
+            ],
+        )
+        self.assertIsNone(self.sent[-1]["exc_info"])
+        self.assertEqual(Task.objects.get(id=task_id).result, 6)
+
+    def test_carries_the_task_as_it_was_queued_and_not_its_outcome(self):
+        async_task("tests.tasks.multiply", 2, 3, sync=True)
+
+        before, after = self.sent
+        self.assertIs(after["task"], before["task"])
+        self.assertNotIn("result", after["task"])
+        self.assertNotIn("success", after["task"])
+
+    def test_reports_the_failure_of_the_task_that_ran_inline(self):
+        with self.assertRaises(TaskError) as raised:
+            async_task("tests.tasks.raise_exception", sync=True)
+
+        self.assertEqual(
+            [name for name, _ in self.events],
+            ["pre_enqueue", "pre_execute", "post_enqueue"],
+        )
+        exc_info = self.sent[-1]["exc_info"]
+        self.assertIs(exc_info[0], TaskError)
+        self.assertIs(exc_info[1], raised.exception)
+
+    def test_task_that_queues_another_nests_the_two_pairs(self):
+        outer = async_task(
+            "tests.tasks.enqueue_another", "math.copysign", 1, -1, sync=True
+        )
+
+        inner = Task.objects.get(id=outer).result
+        self.assertEqual([task["id"] for task in self.queued_tasks()], [inner])
+        self.assertEqual(
+            self.events,
+            [
+                ("pre_enqueue", outer),
+                ("pre_execute", outer),
+                ("pre_enqueue", inner),
+                ("post_enqueue", inner),
+                ("post_execute", outer),
+                ("post_enqueue", outer),
+            ],
+        )
+
+    def test_inline_task_that_runs_another_inline_nests_the_two_pairs(self):
+        with patch.object(Conf, "SYNC", True):
+            outer = async_task("tests.tasks.enqueue_another", "tests.tasks.hello")
+
+        inner = Task.objects.get(id=outer).result
+        self.assertEqual(Task.objects.get(id=inner).result, "hello")
+        self.assertEqual(
+            self.events,
+            [
+                ("pre_enqueue", outer),
+                ("pre_execute", outer),
+                ("pre_enqueue", inner),
+                ("pre_execute", inner),
+                ("post_execute", inner),
+                ("post_enqueue", inner),
+                ("post_execute", outer),
+                ("post_enqueue", outer),
+            ],
+        )
+
+    def test_nested_enqueue_that_fails_closes_both_pairs(self):
+        with self.assertRaises(TypeError) as raised:
+            async_task("tests.tasks.enqueue_what_can_not_be_signed", sync=True)
+
+        names = [name for name, _ in self.events]
+        self.assertEqual(
+            names,
+            [
+                "pre_enqueue",
+                "pre_execute",
+                "pre_enqueue",
+                "post_enqueue",
+                "post_enqueue",
+            ],
+        )
+        outer, inner = self.events[0][1], self.events[2][1]
+        self.assertEqual(
+            self.events[3:], [("post_enqueue", inner), ("post_enqueue", outer)]
+        )
+        inner_report, outer_report = (
+            self.sent[-2]["exc_info"],
+            self.sent[-1]["exc_info"],
+        )
+        self.assertIs(inner_report[1], raised.exception)
+        self.assertIs(outer_report[1], raised.exception)
+
+
+class EveryWayOfQueueingTests(EnqueueSignalsTestCase):
+    """Whatever queues a task goes through `async_task`, so it sends the pair."""
+
+    def assert_pairs(self, count):
+        """`count` tasks, each with its pre_enqueue followed by its post_enqueue."""
+        self.assertEqual(len(self.events), 2 * count)
+        task_ids = [task_id for _, task_id in self.events[::2]]
+        self.assertEqual(len(set(task_ids)), count)
+        expected = []
+        for task_id in task_ids:
+            expected += [("pre_enqueue", task_id), ("post_enqueue", task_id)]
+        self.assertEqual(self.events, expected)
+        self.assertTrue(all(sent.get("exc_info") is None for sent in self.sent))
+        return task_ids
+
+    def test_async_iter(self):
+        async_iter("math.floor", [1.1, 2.2, 3.3], broker=self.broker)
+
+        task_ids = self.assert_pairs(3)
+        self.assertEqual({task["id"] for task in self.queued_tasks()}, set(task_ids))
+
+    def test_iter(self):
+        tasks = Iter("math.floor", broker=self.broker)
+        tasks.append(1.1)
+        tasks.append(2.2)
+
+        tasks.run()
+
+        self.assert_pairs(2)
+
+    def test_async_chain_queues_only_its_first_link(self):
+        async_chain(
+            [("math.copysign", (1, -1)), ("math.floor", (1.5,))], broker=self.broker
+        )
+
+        self.assert_pairs(1)
+
+    def test_chain(self):
+        links = Chain(broker=self.broker)
+        links.append("math.copysign", 1, -1)
+        links.append("math.floor", 1.5)
+
+        links.run()
+
+        self.assert_pairs(1)
+
+    def test_async_task_class(self):
+        task = AsyncTask("math.copysign", 1, -1, broker=self.broker)
+
+        task.run()
+
+        self.assertEqual(self.assert_pairs(1), [task.id])
+
+    def test_scheduler(self):
+        due = schedule(
+            "math.copysign",
+            1,
+            -1,
+            schedule_type=Schedule.ONCE,
+            repeats=1,
+            next_run=timezone.now() - timedelta(minutes=1),
+        )
+
+        scheduler(broker=self.broker)
+
+        due.refresh_from_db()
+        self.assertEqual(self.assert_pairs(1), [due.task])
+
+    def test_next_link_of_a_chain_inside_the_chain_progress_pair(self):
+        self.follow(pre_chain_progress, "pre_chain_progress")
+        self.follow(post_chain_progress, "post_chain_progress")
+        finished = self.finished_task(
+            chain=[("math.floor", (1.5,))],
+            group="enqueue-signals-chain",
+            cached=False,
+            sync=False,
+        )
+
+        save_task(finished, self.broker)
+
+        (next_link,) = self.queued_tasks()
+        self.assertEqual(
+            self.events,
+            [
+                ("pre_chain_progress", finished["id"]),
+                ("pre_enqueue", next_link["id"]),
+                ("post_enqueue", next_link["id"]),
+                ("post_chain_progress", finished["id"]),
+            ],
+        )
+
+
+class AdminActionTests(EnqueueSignalsTestCase):
+    """
+    `django_q.admin` binds `async_task` by name when it is imported. Something
+    that replaces `django_q.tasks.async_task` later never sees this caller, the
+    signals do.
+    """
+
+    def setUp(self):
+        super().setUp()
+        user = get_user_model().objects.create_superuser(
+            username="admin", email="admin@example.com", password="password"
+        )
+        self.client.force_login(user)
+        task = self.finished_task()
+        self.done = Task.objects.create(
+            id=task["id"],
+            name=task["name"],
+            func=task["func"],
+            args=task["args"],
+            kwargs=task["kwargs"],
+            started=task["started"],
+            stopped=task["stopped"],
+            success=True,
+        )
+
+    def resubmit(self):
+        response = self.client.post(
+            reverse("admin:django_q_success_changelist"),
+            {"action": "resubmit_task", "_selected_action": [self.done.pk]},
+        )
+        self.assertEqual(response.status_code, 302)
+
+    def test_resubmitting_a_task_sends_the_pair(self):
+        self.resubmit()
+
+        (queued,) = self.queued_tasks()
+        self.assertEqual(queued["func"], "math.copysign")
+        self.assertEqual(
+            self.events,
+            [("pre_enqueue", queued["id"]), ("post_enqueue", queued["id"])],
+        )
+        self.assertIsNone(self.sent[-1]["exc_info"])
+
+    def test_sends_the_pair_where_a_replaced_function_is_not_called(self):
+        self.assertIs(django_q.admin.async_task, async_task)
+
+        with patch("django_q.tasks.async_task") as replacement:
+            self.resubmit()
+
+        replacement.assert_not_called()
+        self.assertEqual(
+            [name for name, _ in self.events], ["pre_enqueue", "post_enqueue"]
+        )

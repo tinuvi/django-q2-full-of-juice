@@ -1,5 +1,6 @@
 import os
 import signal
+import threading
 from multiprocessing.util import Finalize
 from time import sleep
 
@@ -61,6 +62,20 @@ def result(obj):
 
 def raise_exception():
     raise TaskError("this is an exception!")
+
+
+def enqueue_another(func, *args, **options):
+    """Queues a task from inside a task and returns the id of the new one."""
+    from django_q.tasks import async_task
+
+    return async_task(func, *args, **options)
+
+
+def enqueue_what_can_not_be_signed():
+    """Fails while it queues a task from inside a task: a lock can not be pickled."""
+    from django_q.tasks import async_task
+
+    async_task("math.copysign", threading.Lock())
 
 
 def set_cache_marker(key):

@@ -2,7 +2,7 @@
 
 The signals fire in different processes:
 
-- pre_enqueue: web (producer)
+- pre_enqueue / post_enqueue: web (producer)
 - pre_execute: worker process (one of N)
 - post_execute: monitor process (singleton)
 - post_execute_in_worker: worker process (one of N)
@@ -33,6 +33,7 @@ from django.core.cache import cache
 
 from django_q.signals import (
     post_chain_progress,
+    post_enqueue,
     post_execute,
     post_execute_in_worker,
     pre_chain_progress,
@@ -44,6 +45,7 @@ _logger = logging.getLogger("tasks_app")
 
 SIGNAL_NAMES = (
     "pre_enqueue",
+    "post_enqueue",
     "pre_execute",
     "post_execute",
     "post_execute_in_worker",
@@ -149,6 +151,13 @@ def _on_pre_enqueue(sender, task, **kwargs):
     _record("pre_enqueue", task.get("id"))
 
 
+def _on_post_enqueue(sender, task, exc_info=None, **kwargs):
+    # Only enqueues that went through count, so the E2E suite can tell a task
+    # that reached the queue from one whose enqueue failed.
+    if exc_info is None:
+        _record("post_enqueue", task.get("id"))
+
+
 def _on_pre_execute(sender, func, task, **kwargs):
     _record("pre_execute", task.get("id"))
     _record_attempt(task)
@@ -177,6 +186,7 @@ def _on_post_chain_progress(sender, task, **kwargs):
 def connect():
     """Connect all handlers. Idempotent thanks to `dispatch_uid`."""
     pre_enqueue.connect(_on_pre_enqueue, dispatch_uid="tasks_app.pre_enqueue")
+    post_enqueue.connect(_on_post_enqueue, dispatch_uid="tasks_app.post_enqueue")
     pre_execute.connect(_on_pre_execute, dispatch_uid="tasks_app.pre_execute")
     post_execute.connect(_on_post_execute, dispatch_uid="tasks_app.post_execute")
     post_execute_in_worker.connect(
