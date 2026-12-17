@@ -9,8 +9,8 @@ and this project adheres to [Semantic Versioning](https://semver.org/spec/v2.0.0
 ### Added
 - `post_enqueue` signal, paired with `pre_enqueue`. Observers can now time an enqueue, or open something before it and close it afterwards, without wrapping `async_task`. A wrapper misses every caller that imported the function before it was installed. See [Signals](https://tinuvi.github.io/django-q2-full-of-juice/signals/).
   - It is sent once for every `pre_enqueue`, when the call to `async_task` is about to return or to raise: after the task was handed to the broker, after it ran inline in sync mode, and when a `pre_enqueue` receiver, the signing or the broker fails.
-  - It carries the `task` dictionary `pre_enqueue` received and `exc_info`: `None`, or the `(type, value, traceback)` triple of the exception leaving `async_task`, the same convention as `post_execute_in_worker`.
-  - It is sent with `send_robust`: a receiver that fails changes neither the result nor the exception of the enqueue.
+  - It carries the `task` dictionary `pre_enqueue` received and `exc_info`: `None`, or the `(type, value, traceback)` tuple of the exception leaving `async_task`, the same convention as `post_execute_in_worker`. Receivers match the two signals by that `task` object.
+  - It is sent with `send_robust`: a receiver that raises an `Exception` changes neither the result nor the exception of the enqueue. What is not an `Exception`, such as an interrupt or a timeout raised into the thread, is not contained when it lands in one of these receivers: it skips the ones after it and reaches the caller.
   - `pre_enqueue` is unchanged and nothing is added to the task dictionary.
 
 ## [0.3.0](https://github.com/tinuvi/django-q2-full-of-juice/tree/0.3.0) (2026-12-11)

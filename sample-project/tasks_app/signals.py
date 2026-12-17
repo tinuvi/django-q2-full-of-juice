@@ -2,7 +2,9 @@
 
 The signals fire in different processes:
 
-- pre_enqueue / post_enqueue: web (producer)
+- pre_enqueue / post_enqueue: wherever `async_task` is called. That is the web
+  process for what the E2E endpoints queue, and also the monitor (next link of
+  a chain), the scheduler, and a worker whose task queues another one
 - pre_execute: worker process (one of N)
 - post_execute: monitor process (singleton)
 - post_execute_in_worker: worker process (one of N)
@@ -70,11 +72,10 @@ def _record(signal_name, task_id):
     if not task_id:
         return
     key = _seen_key(signal_name)
-    # Single read-write per handler invocation. Per-signal contention is low:
-    # pre_enqueue runs in one process, post_execute in one process, and
-    # pre_execute is per-worker but worker callbacks are serialized per
-    # process. The E2E test waits for each task to finish before enqueueing
-    # the next, so worker concurrency does not collide here.
+    # Single read-write per handler invocation, with no lock: two processes
+    # recording the same signal at the same moment lose one of the ids. The
+    # E2E spec that reads these counters waits for each task to finish before
+    # it queues the next one, so its own tasks do not collide here.
     seen = cache.get(key) or set()
     if task_id in seen:
         return

@@ -92,10 +92,12 @@ def async_task(func, *args, **kwargs):
     finally:
         try:
             # send_robust: a receiver that fails must not turn a queued task
-            # into an error, nor replace the exception the caller has to see
+            # into an error, nor replace the exception the caller has to see.
+            # It contains Exception only: what is not one still gets through.
             post_enqueue.send_robust(sender="django_q", task=task, exc_info=exc_info)
         finally:
-            # the traceback refers to this frame: drop it to leave no cycle
+            # the traceback refers to this frame: drop it so that the frame
+            # leaves no cycle behind, also when the dispatch was interrupted
             exc_info = None
 
 

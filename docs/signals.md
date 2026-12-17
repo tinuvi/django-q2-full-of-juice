@@ -16,18 +16,18 @@ exception reaches the caller of `async_task` and nothing is queued.
 ### After enqueuing a task
 
 The `django_q.signals.post_enqueue` signal is paired with `pre_enqueue`: it is
-emitted once for every `pre_enqueue`, in the same thread, when the call to
-`async_task` that sent it is about to return or to raise. Together they let an
-observer time the enqueue, or open something before it and close it afterwards,
-without wrapping `async_task`. That matters because a wrapper put around
+emitted once for every `pre_enqueue`, when the call to `async_task` that sent
+it is about to return or to raise. Together they let an observer time the
+enqueue, or open something before it and close it afterwards, without wrapping
+`async_task`. That matters because a wrapper put around
 `django_q.tasks.async_task` is never called by code that imported the function
 before the wrapper was installed. This signal provides two arguments:
 
-- `task`: the same dictionary `pre_enqueue` received, including what its
+- `task`: the same dictionary object `pre_enqueue` received, including what its
   receivers wrote into it. It is the task as it was queued, not its outcome.
-- `exc_info`: `None` when the enqueue went through, or a `(type, value,
-  traceback)` triple mirroring `sys.exc_info()` when an exception is leaving
-  `async_task`. Do not keep the triple after the receiver returns.
+- `exc_info`: `None` when `async_task` is about to return, or a `(type, value,
+  traceback)` tuple mirroring `sys.exc_info()` when an exception is leaving it.
+  Do not keep the tuple after the receiver returns.
 
 When it is emitted:
 
@@ -38,7 +38,7 @@ When it is emitted:
 | A `pre_enqueue` receiver raised | right away, nothing was queued | that exception |
 | The task could not be signed, e.g. an argument that can not be pickled | right away, nothing was queued | that exception |
 | The broker raised | right away | that exception |
-| The task raised while running inline, in sync mode | after the task ran | the exception of the task |
+| Something raised while the task ran inline, in sync mode | after that | that exception |
 
 In every row of the table with an exception, that same exception still reaches
 the caller of `async_task`. `exc_info` reports anything that leaves the call,
@@ -49,26 +49,94 @@ thread.
     - `exc_info=None` means the enqueue went through, not that the task is
       safe. A task queued inside a transaction is rolled back with it, see
       [transactional enqueue](brokers.md#transactional-enqueue).
-    - A call that fails before `pre_enqueue`, for instance because the
-      database of the queue can not be reached, emits neither signal.
-
-!!! warning "Receivers of `post_enqueue`"
-    - The signal is sent with `send_robust`. A receiver that raises is logged
-      by Django, on the `django.dispatch` logger, and changes nothing for the
-      caller: a queued task stays queued and a failed enqueue keeps its own
-      exception.
-    - A receiver can get a `post_enqueue` for a task whose `pre_enqueue` it
-      never got. It happens when a `pre_enqueue` receiver connected before it
-      raised. Close only what you opened.
-    - Pairs nest. A task that runs inline in sync mode and queues another task
-      emits `pre_enqueue` and `post_enqueue` for the inner task between the two
-      signals of the outer one. Keep per-call state in a stack, not in a single
-      variable.
+    - `exc_info` means an exception left `async_task`, not that the task was
+      refused. In sync mode the task was accepted and ran, and the exception
+      can come from the task or from what ran inline as part of it: a task it
+      queued, or a later link of its [chain](chain.md). The `post_enqueue` of
+      the first link of a chain that runs inline carries the failure of the
+      link that failed.
+    - A call that fails before `pre_enqueue` emits neither signal. That is
+      where a database that can not be reached shows up when `async_task` has
+      to create the broker itself. With a `broker` passed in, the same outage
+      is a `post_enqueue` with `exc_info`.
 
 Everything that queues a task goes through `async_task` and emits the pair:
 `async_iter`, `async_chain`, the `Iter`, `Chain` and `AsyncTask` classes,
 [schedules](schedules.md), the next link of a [chain](chain.md) and the
 *Resubmit selected tasks to queue* action of the [Admin](admin.md).
+
+#### Writing a receiver for the pair
+
+**Match the two signals by the task, not by their order.** `post_enqueue`
+hands you the very object `pre_enqueue` handed you. Keep what you open under
+`id(task)`, together with the task, and on `post_enqueue` close the entry of
+that task, if you have one. A single variable, or a stack popped on every
+`post_enqueue`, closes the wrong entry in these cases:
+
+- **No `pre_enqueue` for you.** A `pre_enqueue` receiver connected before
+  yours raised: yours was not called, and `post_enqueue` still comes.
+- **Pairs nest.** A task that runs inline in sync mode and queues another task
+  emits the pair of the inner task between the two signals of the outer one.
+- **Pairs interleave.** Two threads, greenlets or asyncio tasks that queue at
+  the same time each emit their own pair. Keep the state per thread, or in a
+  `contextvars.ContextVar` when the code runs on greenlets or asyncio.
+
+```python
+import threading
+import time
+
+from django.dispatch import receiver
+from django_q.signals import post_enqueue, pre_enqueue
+
+_local = threading.local()
+
+
+@receiver(pre_enqueue)
+def enqueue_started(sender, task, **kwargs):
+    opened = _local.__dict__.setdefault("opened", {})
+    # the task is kept too: while it is alive its id() belongs to no other
+    opened[id(task)] = (task, time.monotonic())
+
+
+@receiver(post_enqueue)
+def enqueue_ended(sender, task, exc_info=None, **kwargs):
+    entry = _local.__dict__.get("opened", {}).pop(id(task), None)
+    if entry is None:
+        return  # this receiver never got the pre_enqueue of this task
+    elapsed = time.monotonic() - entry[1]
+    print(f"The enqueue of {task['name']} took {elapsed:.3f}s")
+```
+
+**A receiver that raises an `Exception` is contained.** `post_enqueue` is sent
+with `send_robust`: Django logs the exception on the `django.dispatch` logger,
+the receivers after it are still called, and the caller of `async_task` does
+not see it. A queued task stays queued and a failed enqueue keeps its own
+exception. What the receiver did before it raised is not undone, a failed query
+inside the caller's database transaction for example.
+
+!!! warning "What is not an `Exception` is not contained"
+    `KeyboardInterrupt`, `SystemExit`, the [timeout](configure.md#timeout) of
+    a task that is queueing another one, a timeout that a greenlet library
+    raises into the code: `send_robust` does not catch them. When one is
+    raised by a `post_enqueue` receiver, or lands while these receivers run:
+
+    - the receivers after it are not called for that enqueue;
+    - it reaches the caller of `async_task` in place of the result of the
+      enqueue, even though the task may be in the queue.
+
+    The same thing landing earlier, while the `pre_enqueue` receivers, the
+    signing or the broker run, is reported to every `post_enqueue` receiver in
+    `exc_info`. So the closing signal is certain for everything that happens
+    before it is sent, and best effort while it is being sent: keep these
+    receivers short, and do not depend on an entry that was never closed.
+
+**Threads.** Synchronous receivers are called in the thread that called
+`async_task`. Django runs `async def` receivers through `async_to_sync`, which
+can be another thread.
+
+**Queueing from a receiver.** A receiver that calls `async_task` gets the pair
+of the new task as well, before its own call returns. Make sure it does not
+queue again for the task it just queued, or it never stops.
 
 ### After spawning a worker process
 
@@ -156,9 +224,9 @@ def my_pre_enqueue_callback(sender, task, **kwargs):
 def my_post_enqueue_callback(sender, task, exc_info=None, **kwargs):
     if exc_info is not None:
         exc_type, exc, _tb = exc_info
-        print(f"Task {task['name']} was not queued: {exc_type.__name__}: {exc}")
+        print(f"Enqueue of {task['name']} ended with {exc_type.__name__}: {exc}")
     else:
-        print(f"Task {task['name']} was queued")
+        print(f"Enqueue of {task['name']} went through")
 
 @receiver(pre_execute)
 def my_pre_execute_callback(sender, func, task, **kwargs):
