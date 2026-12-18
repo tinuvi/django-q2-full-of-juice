@@ -50,11 +50,17 @@ thread.
       safe. A task queued inside a transaction is rolled back with it, see
       [transactional enqueue](brokers.md#transactional-enqueue).
     - `exc_info` means an exception left `async_task`, not that the task was
-      refused. In sync mode the task was accepted and ran, and the exception
-      can come from the task or from what ran inline as part of it: a task it
-      queued, or a later link of its [chain](chain.md). The `post_enqueue` of
-      the first link of a chain that runs inline carries the failure of the
-      link that failed.
+      refused:
+        - An interrupt can land right after the broker took the task. It is
+          reported with the task in the queue.
+        - In sync mode the task was accepted and ran. The exception can come
+          from the task or from what ran inline as part of it: a task it
+          queued, or a later link of its [chain](chain.md).
+        - When a later link of a chain that runs inline fails, the
+          `post_enqueue` of the first link carries that failure too, although
+          the first link ran fine. Not so in a
+          [cached](tasks.md#cached-operations) chain, where the failure of a
+          later link is logged and goes no further.
     - A call that fails before `pre_enqueue` emits neither signal. That is
       where a database that can not be reached shows up when `async_task` has
       to create the broker itself. With a `broker` passed in, the same outage
@@ -107,12 +113,40 @@ def enqueue_ended(sender, task, exc_info=None, **kwargs):
     print(f"The enqueue of {task['name']} took {elapsed:.3f}s")
 ```
 
+An entry whose `post_enqueue` never comes stays in that mapping, with its task
+and the arguments of the task. It only happens in the cases of the warning
+below, and when a receiver is disconnected while an enqueue is in flight. If
+enqueues can be interrupted often where your code runs, drop the entries that
+are older than an enqueue can take.
+
+**Write the two receivers as plain synchronous functions.** Django runs
+`async def` receivers through `async_to_sync`, each signal on its own: the two
+calls can run in different threads and in different copies of the context.
+Then a value kept per thread on `pre_enqueue` is not found again on
+`post_enqueue`, and a context variable set on the first can not be reset on
+the second.
+
+**Receivers run in the order they were connected, for both signals.**
+`post_enqueue` does not unwind `pre_enqueue` in reverse. Two receivers that
+each set the same context variable on `pre_enqueue` and reset it with their own
+token on `post_enqueue` leave it holding the value of the first one. Keep what
+touches one context variable in a single pair of receivers.
+
 **A receiver that raises an `Exception` is contained.** `post_enqueue` is sent
 with `send_robust`: Django logs the exception on the `django.dispatch` logger,
 the receivers after it are still called, and the caller of `async_task` does
 not see it. A queued task stays queued and a failed enqueue keeps its own
 exception. What the receiver did before it raised is not undone, a failed query
 inside the caller's database transaction for example.
+
+Connect plain functions or methods. Django's `send_robust` itself fails in two
+cases: while it logs the failure of a receiver that has no `__qualname__`, such
+as a `functools.partial` object or an instance with `__call__`, and when an
+`async def` receiver is connected and `async_task` is called in a thread that
+is running an event loop. `async_task` contains that failure as well and logs
+it at `ERROR` level on the `django-q` logger, as `Could not send post_enqueue`
+with the traceback. The caller still does not see it, but the receivers Django
+had not called yet are skipped for that enqueue.
 
 !!! warning "What is not an `Exception` is not contained"
     `KeyboardInterrupt`, `SystemExit`, the [timeout](configure.md#timeout) of
@@ -131,8 +165,11 @@ inside the caller's database transaction for example.
     receivers short, and do not depend on an entry that was never closed.
 
 **Threads.** Synchronous receivers are called in the thread that called
-`async_task`. Django runs `async def` receivers through `async_to_sync`, which
-can be another thread.
+`async_task`.
+
+**Writing to the task.** What a `pre_enqueue` receiver writes to `task` is
+signed and queued with it. On `post_enqueue` it is too late: the task is
+already signed, and what `async_task` returns is already decided.
 
 **Queueing from a receiver.** A receiver that calls `async_task` gets the pair
 of the new task as well, before its own call returns. Make sure it does not

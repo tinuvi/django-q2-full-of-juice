@@ -49,7 +49,8 @@ pre_enqueue = Signal()
 # Sent with `send_robust`, which contains a receiver that raises an `Exception`
 # and nothing else: what is not an `Exception` (an interrupt, a timeout raised
 # into the thread) cuts the dispatch short when it lands in one of the
-# receivers of this signal.
+# receivers of this signal. Receivers are called in the order they were
+# connected, as for `pre_enqueue`, not in the reverse one.
 post_enqueue = Signal()
 
 # args: func, task

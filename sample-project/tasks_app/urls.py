@@ -35,6 +35,11 @@ urlpatterns = [
         name="get_exception_snapshot",
     ),
     path(
+        "api/enqueue-signals/<str:task_id>/",
+        views.get_enqueue_signals,
+        name="get_enqueue_signals",
+    ),
+    path(
         "api/task-attempts/<str:task_id>/",
         views.get_task_attempts,
         name="get_task_attempts",

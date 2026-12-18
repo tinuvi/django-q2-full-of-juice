@@ -11,7 +11,11 @@ and this project adheres to [Semantic Versioning](https://semver.org/spec/v2.0.0
   - It is sent once for every `pre_enqueue`, when the call to `async_task` is about to return or to raise: after the task was handed to the broker, after it ran inline in sync mode, and when a `pre_enqueue` receiver, the signing or the broker fails.
   - It carries the `task` dictionary `pre_enqueue` received and `exc_info`: `None`, or the `(type, value, traceback)` tuple of the exception leaving `async_task`, the same convention as `post_execute_in_worker`. Receivers match the two signals by that `task` object.
   - It is sent with `send_robust`: a receiver that raises an `Exception` changes neither the result nor the exception of the enqueue. What is not an `Exception`, such as an interrupt or a timeout raised into the thread, is not contained when it lands in one of these receivers: it skips the ones after it and reaches the caller.
+  - A failure of the dispatch itself does not reach the caller either, as when Django can not log a failed receiver that has no `__qualname__`. `async_task` logs it at `ERROR` level on the `django-q` logger, as `Could not send post_enqueue`.
   - `pre_enqueue` is unchanged and nothing is added to the task dictionary.
+
+### Changed
+- The `Enqueued` and `Pushed` log records of `async_task` are parameterized: the two lines moved inside the block that sends `post_enqueue`, and the project logs with parameters. Their text, level and logger are the same; `record.msg` is now the template, with the values in `record.args`.
 
 ## [0.3.0](https://github.com/tinuvi/django-q2-full-of-juice/tree/0.3.0) (2026-12-11)
 

@@ -6,7 +6,11 @@ second has to come once for every first: when the task is queued, when it runs
 inline in sync mode, and when the attempt fails.
 """
 
+import asyncio
+import contextlib
+import functools
 import gc
+import logging
 import threading
 import traceback
 import types
@@ -81,8 +85,36 @@ class EnqueueSignalsTestCase(TransactionTestCase):
         self.sent.append(kwargs)
         self.threads.append(threading.get_ident())
 
+    @contextlib.contextmanager
+    def receiving(self, signal, receiver):
+        """Connects a receiver for the length of a block."""
+        signal.connect(receiver, weak=False)
+        try:
+            yield
+        finally:
+            signal.disconnect(receiver)
+
     def names(self):
         return [name for name, _ in self.events]
+
+    def assert_reported(self, raised, exc_type):
+        """
+        The last signal is the post_enqueue of the task of the last pre_enqueue,
+        and it carries the exception the caller got.
+        """
+        self.assertEqual(self.events[-1][0], "post_enqueue")
+        before, after = self.sent[-2:]
+        self.assertIs(before["signal"], pre_enqueue)
+        self.assertEqual(set(after), {"signal", "sender", "task", "exc_info"})
+        self.assertIs(after["signal"], post_enqueue)
+        self.assertEqual(after["sender"], "django_q")
+        self.assertIs(after["task"], before["task"])
+        exc_info = after["exc_info"]
+        self.assertIsInstance(exc_info, tuple)
+        self.assertEqual(len(exc_info), 3)
+        self.assertIs(exc_info[0], exc_type)
+        self.assertIs(exc_info[1], raised)
+        self.assertIsInstance(exc_info[2], types.TracebackType)
 
     def follow(self, signal, name):
         """Adds another signal to `self.events`."""
@@ -221,6 +253,31 @@ class QueuedTaskTests(EnqueueSignalsTestCase):
             {task["id"] for task in self.queued_tasks()}, {first, follow_up}
         )
 
+    def test_what_a_post_enqueue_receiver_writes_does_not_change_the_result(self):
+        def rewrite(task, **kwargs):
+            task["id"] = "rewritten by an observer"
+
+        self.listen(post_enqueue, rewrite)
+
+        task_id = async_task("math.copysign", 1, -1, broker=self.broker)
+
+        (queued,) = self.queued_tasks()
+        self.assertEqual(task_id, queued["id"])
+
+    def test_logs_the_enqueue_as_it_did_before_the_signal_existed(self):
+        with self.assertLogs("django-q", level="DEBUG") as logs:
+            task_id = async_task("math.copysign", 1, -1, broker=self.broker)
+
+        (row,) = OrmQ.objects.all()
+        (queued,) = self.queued_tasks()
+        self.assertEqual(
+            [(record.levelname, record.getMessage()) for record in logs.records],
+            [
+                ("INFO", f"Enqueued [{self.broker.list_key}] {row.pk}"),
+                ("DEBUG", f"Pushed {(queued['name'], task_id)}"),
+            ],
+        )
+
     def test_sends_neither_signal_when_it_fails_before_pre_enqueue(self):
         with patch("django_q.tasks.get_broker", side_effect=QueueIsGone):
             with self.assertRaises(QueueIsGone):
@@ -230,16 +287,6 @@ class QueuedTaskTests(EnqueueSignalsTestCase):
 
 
 class FailedEnqueueTests(EnqueueSignalsTestCase):
-    def assert_reported(self, raised, exc_type):
-        """The last signal is a post_enqueue carrying the exception the caller got."""
-        self.assertEqual(self.events[-1][0], "post_enqueue")
-        exc_info = self.sent[-1]["exc_info"]
-        self.assertIsInstance(exc_info, tuple)
-        self.assertEqual(len(exc_info), 3)
-        self.assertIs(exc_info[0], exc_type)
-        self.assertIs(exc_info[1], raised)
-        self.assertIsInstance(exc_info[2], types.TracebackType)
-
     def test_reports_a_broker_that_fails_and_lets_the_caller_see_it(self):
         failure = QueueIsGone("no database to write the task to")
 
@@ -250,7 +297,6 @@ class FailedEnqueueTests(EnqueueSignalsTestCase):
         self.assertIs(raised.exception, failure)
         self.assertEqual(self.names(), ["pre_enqueue", "post_enqueue"])
         self.assert_reported(failure, QueueIsGone)
-        self.assertIs(self.sent[1]["task"], self.sent[0]["task"])
         self.assertEqual(self.queued_tasks(), [])
 
     def test_reports_a_task_that_can_not_be_signed(self):
@@ -283,20 +329,55 @@ class FailedEnqueueTests(EnqueueSignalsTestCase):
         self.assertEqual(told_before, [])
         self.assertEqual(self.queued_tasks(), [])
 
-    def test_reports_what_is_not_an_exception_subclass(self):
+    def test_reports_what_is_not_an_exception_wherever_it_lands(self):
+        def in_a_pre_enqueue_receiver(interruption):
+            def interrupted(**kwargs):
+                raise interruption
+
+            return self.receiving(pre_enqueue, interrupted)
+
+        def in_the_signing(interruption):
+            return patch.object(SignedPackage, "dumps", side_effect=interruption)
+
+        def in_the_broker(interruption):
+            return patch.object(self.broker, "enqueue", side_effect=interruption)
+
+        def in_the_inline_run(interruption):
+            return patch("django_q.tasks._sync", side_effect=interruption)
+
+        landings = (
+            (in_a_pre_enqueue_receiver, {}),
+            (in_the_signing, {}),
+            (in_the_broker, {}),
+            (in_the_inline_run, {"sync": True}),
+        )
         # TimeoutException is how a worker stops a task that takes too long,
         # and such a task can be queueing another one when it is stopped
-        for interruption in (Interruption, TimeoutException, KeyboardInterrupt):
-            with self.subTest(interruption=interruption):
-                self.events.clear()
-                self.sent.clear()
+        interruptions = (Interruption, TimeoutException, KeyboardInterrupt)
+        for landing, options in landings:
+            for interruption in interruptions:
+                with self.subTest(landing=landing.__name__, interruption=interruption):
+                    self.events.clear()
+                    self.sent.clear()
 
-                with patch.object(self.broker, "enqueue", side_effect=interruption):
-                    with self.assertRaises(interruption) as raised:
-                        async_task("math.copysign", 1, -1, broker=self.broker)
+                    with landing(interruption):
+                        with self.assertRaises(interruption) as raised:
+                            async_task(
+                                "math.copysign", 1, -1, broker=self.broker, **options
+                            )
 
-                self.assertEqual(self.names(), ["pre_enqueue", "post_enqueue"])
-                self.assert_reported(raised.exception, interruption)
+                    self.assertEqual(self.names(), ["pre_enqueue", "post_enqueue"])
+                    self.assert_reported(raised.exception, interruption)
+                    self.assertEqual(self.queued_tasks(), [])
+
+    def test_reports_an_interrupt_that_lands_after_the_broker_took_the_task(self):
+        # the first thing async_task does once the task is in the queue
+        with patch("django_q.tasks.logger.info", side_effect=Interruption):
+            with self.assertRaises(Interruption) as raised:
+                async_task("math.copysign", 1, -1, broker=self.broker)
+
+        self.assert_reported(raised.exception, Interruption)
+        self.assertEqual(len(self.queued_tasks()), 1)
 
     def test_caller_sees_the_failure_exactly_as_it_was_raised(self):
         def enqueue(pack):
@@ -310,8 +391,9 @@ class FailedEnqueueTests(EnqueueSignalsTestCase):
         try:
             async_task("math.copysign", 1, -1, broker=self.broker)
         except QueueIsGone as raised:
+            seen_by_the_caller = raised.__traceback__
             went_through = [
-                frame.name for frame in traceback.extract_tb(raised.__traceback__)
+                frame.name for frame in traceback.extract_tb(seen_by_the_caller)
             ]
             context, cause = raised.__context__, raised.__cause__
         else:
@@ -321,6 +403,8 @@ class FailedEnqueueTests(EnqueueSignalsTestCase):
         self.assertEqual(went_through, [self._testMethodName, "async_task", "enqueue"])
         self.assertIsInstance(context, ConnectionError)
         self.assertIsNone(cause)
+        # the receivers got that same traceback, from async_task inwards
+        self.assertIs(self.sent[-1]["exc_info"][2], seen_by_the_caller.tb_next)
 
     def test_keeps_no_reference_to_the_failure(self):
         """
@@ -401,6 +485,82 @@ class FailingReceiverTests(EnqueueSignalsTestCase):
 
         self.assertIs(raised.exception, failure)
         self.assertEqual(len(self.told_after_the_failing_receiver), 1)
+
+
+class BrokenDispatchTests(EnqueueSignalsTestCase):
+    """
+    `send_robust` contains what a receiver raises and can still raise itself.
+    That is no more the business of whoever queues a task than a receiver that
+    fails: `async_task` logs it and goes on.
+    """
+
+    def break_the_dispatch(self):
+        broken = patch.object(
+            post_enqueue, "send_robust", side_effect=RuntimeError("the dispatch broke")
+        )
+        broken.start()
+        self.addCleanup(broken.stop)
+
+    def silence_the_logs(self):
+        logging.disable(logging.CRITICAL)
+        self.addCleanup(logging.disable, logging.NOTSET)
+
+    def test_queued_task_is_not_turned_into_an_error(self):
+        self.break_the_dispatch()
+
+        with self.assertLogs("django-q", level="ERROR") as logs:
+            task_id = async_task("math.copysign", 1, -1, broker=self.broker)
+
+        self.assertEqual([task["id"] for task in self.queued_tasks()], [task_id])
+        (record,) = logs.records
+        self.assertEqual(record.levelname, "ERROR")
+        self.assertEqual(record.getMessage(), "Could not send post_enqueue")
+        self.assertEqual(str(record.exc_info[1]), "the dispatch broke")
+
+    def test_failure_of_the_enqueue_is_not_replaced(self):
+        failure = QueueIsGone("no database to write the task to")
+        self.break_the_dispatch()
+
+        with patch.object(self.broker, "enqueue", side_effect=failure):
+            with self.assertLogs("django-q", level="ERROR"):
+                with self.assertRaises(QueueIsGone) as raised:
+                    async_task("math.copysign", 1, -1, broker=self.broker)
+
+        self.assertIs(raised.exception, failure)
+        self.assertIsNone(raised.exception.__context__)
+
+    def test_failing_receiver_that_django_can_not_name_in_its_log(self):
+        def fail(reason, **kwargs):
+            raise RuntimeError(reason)
+
+        # Django reads __qualname__ to log a receiver that failed, and a
+        # partial object has none
+        self.listen(post_enqueue, functools.partial(fail, "an observer broke"))
+        self.silence_the_logs()
+
+        task_id = async_task("math.copysign", 1, -1, broker=self.broker)
+
+        self.assertEqual([task["id"] for task in self.queued_tasks()], [task_id])
+
+    def test_async_receiver_where_an_event_loop_is_running(self):
+        async def observer(**kwargs):
+            pass
+
+        async def queue():
+            # Django runs an async receiver through async_to_sync, which
+            # refuses to start in the thread of a running event loop
+            return async_task("math.copysign", 1, -1, broker=self.broker)
+
+        self.listen(post_enqueue, observer)
+        self.silence_the_logs()
+
+        # the database can not be used from the thread of an event loop either
+        with patch.object(self.broker, "enqueue", return_value=1):
+            task_id = asyncio.run(queue())
+
+        self.assertEqual(
+            self.events, [("pre_enqueue", task_id), ("post_enqueue", task_id)]
+        )
 
 
 class InterruptedReceiverTests(EnqueueSignalsTestCase):
@@ -486,9 +646,7 @@ class SyncTaskTests(EnqueueSignalsTestCase):
             [name for name, _ in self.events],
             ["pre_enqueue", "pre_execute", "post_enqueue"],
         )
-        exc_info = self.sent[-1]["exc_info"]
-        self.assertIs(exc_info[0], TaskError)
-        self.assertIs(exc_info[1], raised.exception)
+        self.assert_reported(raised.exception, TaskError)
 
     def test_failure_of_a_later_link_of_an_inline_chain_is_reported_for_the_first(self):
         with self.assertRaises(TaskError) as raised:
@@ -509,6 +667,33 @@ class SyncTaskTests(EnqueueSignalsTestCase):
         self.assertIs(of_the_second["exc_info"][1], raised.exception)
         # the first link itself ran fine, or the second would not have started
         self.assertIs(of_the_first["exc_info"][1], raised.exception)
+
+    def test_failure_of_a_later_link_of_a_cached_inline_chain_goes_no_further(self):
+        def forget_the_group():
+            broker = get_broker()
+            broker.cache.delete(
+                f"{broker.list_key}:{self.sent[0]['task']['group']}:keys"
+            )
+
+        self.addCleanup(forget_the_group)
+
+        # the monitor logs what goes wrong while it saves a result to the cache
+        with self.assertLogs("django-q", level="ERROR"):
+            async_chain(
+                ["tests.tasks.hello", "tests.tasks.raise_exception"],
+                sync=True,
+                # seconds a result stays in the cache
+                cached=60,
+            )
+
+        enqueues = [event for event in self.events if "enqueue" in event[0]]
+        self.assertEqual(
+            [name for name, _ in enqueues],
+            ["pre_enqueue", "pre_enqueue", "post_enqueue", "post_enqueue"],
+        )
+        of_the_second, of_the_first = self.sent[-2], self.sent[-1]
+        self.assertIs(of_the_second["exc_info"][0], TaskError)
+        self.assertIsNone(of_the_first["exc_info"])
 
     def test_task_that_queues_another_nests_the_two_pairs(self):
         outer = async_task(
@@ -568,12 +753,11 @@ class SyncTaskTests(EnqueueSignalsTestCase):
         self.assertEqual(
             self.events[3:], [("post_enqueue", inner), ("post_enqueue", outer)]
         )
-        inner_report, outer_report = (
-            self.sent[-2]["exc_info"],
-            self.sent[-1]["exc_info"],
-        )
-        self.assertIs(inner_report[1], raised.exception)
-        self.assertIs(outer_report[1], raised.exception)
+        before_outer, before_inner, after_inner, after_outer = self.sent
+        self.assertIs(after_inner["task"], before_inner["task"])
+        self.assertIs(after_outer["task"], before_outer["task"])
+        self.assertIs(after_inner["exc_info"][1], raised.exception)
+        self.assertIs(after_outer["exc_info"][1], raised.exception)
 
 
 class EveryWayOfQueueingTests(EnqueueSignalsTestCase):

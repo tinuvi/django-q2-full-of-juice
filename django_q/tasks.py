@@ -67,8 +67,8 @@ def async_task(func, *args, **kwargs):
     task["kwargs"] = keywords
     task["started"] = timezone.now()
     exc_info = None
-    # the try starts before pre_enqueue: whatever happens from here on, the
-    # receivers of pre_enqueue get a post_enqueue to close what they opened
+    # the try starts before pre_enqueue, so that post_enqueue is also sent when
+    # one of its receivers raises, or when something else ends the attempt
     try:
         # signal it
         pre_enqueue.send(sender="django_q", task=task)
@@ -95,6 +95,11 @@ def async_task(func, *args, **kwargs):
             # into an error, nor replace the exception the caller has to see.
             # It contains Exception only: what is not one still gets through.
             post_enqueue.send_robust(sender="django_q", task=task, exc_info=exc_info)
+        except Exception:
+            # the dispatcher itself can fail, outside of what send_robust
+            # contains: while it logs a failed receiver that has no
+            # __qualname__, or while it starts the async receivers
+            logger.exception("Could not send post_enqueue")
         finally:
             # the traceback refers to this frame: drop it so that the frame
             # leaves no cycle behind, also when the dispatch was interrupted

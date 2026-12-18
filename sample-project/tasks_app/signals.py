@@ -27,6 +27,10 @@ Two further artifacts pertain to the new signals added in this branch:
 - A **chain progress log** of `(signal_name, task_id, group_id)` tuples
   appended in order each time pre/post_chain_progress fires. The E2E suite
   asserts the pre/post pairs straddle each link transition of a chain.
+- A per-task **enqueue record**: `pre_enqueue` and `post_enqueue` appended in
+  the order they fired for that task, the second one with whether it carried
+  a failure. The E2E suite asserts every queued task gets the pair, whichever
+  process queued it.
 """
 
 import logging
@@ -47,7 +51,6 @@ _logger = logging.getLogger("tasks_app")
 
 SIGNAL_NAMES = (
     "pre_enqueue",
-    "post_enqueue",
     "pre_execute",
     "post_execute",
     "post_execute_in_worker",
@@ -62,6 +65,8 @@ CHAIN_LOG_KEY = "chain-progress-log"
 CHAIN_LOG_TIMEOUT = 600
 ATTEMPT_KEY_PREFIX = "task-attempt-ladder"
 ATTEMPT_KEY_TIMEOUT = 600
+ENQUEUE_RECORD_KEY_PREFIX = "enqueue-record"
+ENQUEUE_RECORD_KEY_TIMEOUT = 600
 
 
 def _seen_key(signal_name):
@@ -73,9 +78,7 @@ def _record(signal_name, task_id):
         return
     key = _seen_key(signal_name)
     # Single read-write per handler invocation, with no lock: two processes
-    # recording the same signal at the same moment lose one of the ids. The
-    # E2E spec that reads these counters waits for each task to finish before
-    # it queues the next one, so its own tasks do not collide here.
+    # recording the same signal at the same moment lose one of the ids.
     seen = cache.get(key) or set()
     if task_id in seen:
         return
@@ -148,15 +151,33 @@ def _append_chain_event(signal_name, task):
     cache.set(CHAIN_LOG_KEY, log, timeout=CHAIN_LOG_TIMEOUT)
 
 
+def _enqueue_record_key(task_id):
+    return f"{ENQUEUE_RECORD_KEY_PREFIX}:{task_id}"
+
+
+def _append_to_enqueue_record(signal_name, task, **details):
+    """Append one of the two enqueue signals to the record of its task.
+
+    The key is per task id, and the two signals of a task are sent one after
+    the other by the same call to ``async_task``. So this read-modify-write
+    has a single writer, and specs that read it need no isolation.
+    """
+    task_id = task.get("id")
+    if not task_id:
+        return
+    key = _enqueue_record_key(task_id)
+    events = cache.get(key) or []
+    events.append({"signal": signal_name, **details})
+    cache.set(key, events, timeout=ENQUEUE_RECORD_KEY_TIMEOUT)
+
+
 def _on_pre_enqueue(sender, task, **kwargs):
     _record("pre_enqueue", task.get("id"))
+    _append_to_enqueue_record("pre_enqueue", task)
 
 
 def _on_post_enqueue(sender, task, exc_info=None, **kwargs):
-    # Only enqueues that went through count, so the E2E suite can tell a task
-    # that reached the queue from one whose enqueue failed.
-    if exc_info is None:
-        _record("post_enqueue", task.get("id"))
+    _append_to_enqueue_record("post_enqueue", task, failed=exc_info is not None)
 
 
 def _on_pre_execute(sender, func, task, **kwargs):
@@ -228,6 +249,11 @@ def chain_progress_log():
 
 def reset_chain_progress_log():
     cache.delete(CHAIN_LOG_KEY)
+
+
+def enqueue_record(task_id):
+    """Return the enqueue signals recorded for a task, in the order they fired."""
+    return cache.get(_enqueue_record_key(task_id)) or []
 
 
 def task_attempt_ladder(task_id):

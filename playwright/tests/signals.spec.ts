@@ -9,7 +9,7 @@ import {
 } from '../helpers/api';
 
 test.describe('django-q2 lifecycle signals', () => {
-  test('pre_enqueue, post_enqueue, pre_execute, and post_execute all fire per task', async ({
+  test('pre_enqueue, pre_execute, and post_execute all fire per task', async ({
     request,
   }) => {
     // Counts are tracked as sets of task ids in the file cache, so duplicate
@@ -19,19 +19,16 @@ test.describe('django-q2 lifecycle signals', () => {
     // reset and the baseline read, leaving the baseline non-zero.
     const initial = await resetSignalCounts(request);
 
-    // Enqueue three tasks one at a time, waiting for each to finish before
-    // the next. The recorder keeps one set of task ids per signal and updates
-    // it with a read-modify-write: two workers recording `pre_execute` at the
-    // same moment would lose one of the ids.
-    const payloads = [
-      { task: 'add', args: [1, 1] },
-      { task: 'noop', args: ['sig'] },
-      { task: 'concat', args: ['a', 'b'] },
+    // Enqueue three tasks serially and wait for each so the three signal
+    // handlers have time to land before we assert.
+    const enqueued = [
+      await enqueue(request, { task: 'add', args: [1, 1] }),
+      await enqueue(request, { task: 'noop', args: ['sig'] }),
+      await enqueue(request, { task: 'concat', args: ['a', 'b'] }),
     ];
 
-    for (const payload of payloads) {
-      const enqueued = await enqueue(request, payload);
-      const done = await waitForTask(request, enqueued.task_id, { timeoutMs: 30_000 });
+    for (const e of enqueued) {
+      const done = await waitForTask(request, e.task_id, { timeoutMs: 30_000 });
       expect(done.success).toBe(true);
     }
 
@@ -39,19 +36,15 @@ test.describe('django-q2 lifecycle signals', () => {
       () => getSignalCounts(request),
       state =>
         state.pre_enqueue - initial.pre_enqueue >= 3 &&
-        state.post_enqueue - initial.post_enqueue >= 3 &&
         state.pre_execute - initial.pre_execute >= 3 &&
         state.post_execute - initial.post_execute >= 3,
       {
-        description: 'all four signal counters to advance by >= 3',
+        description: 'all three signal counters to advance by >= 3',
         timeoutMs: 20_000,
       },
     );
 
     expect(counts.pre_enqueue - initial.pre_enqueue).toBeGreaterThanOrEqual(3);
-    // post_enqueue is paired with pre_enqueue and fires in the web process
-    // too: the sample project only counts the ones that carry no failure.
-    expect(counts.post_enqueue - initial.post_enqueue).toBeGreaterThanOrEqual(3);
     expect(counts.pre_execute - initial.pre_execute).toBeGreaterThanOrEqual(3);
     expect(counts.post_execute - initial.post_execute).toBeGreaterThanOrEqual(3);
   });

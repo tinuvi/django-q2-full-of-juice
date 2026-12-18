@@ -19,8 +19,8 @@ const SAMPLE_PROJECT_URL = process.env.SAMPLE_PROJECT_URL ?? 'http://localhost:8
 // The sample-project signal recorder uses Django's file-backed cache as a
 // cross-process store (workers and the web container don't share memory).
 // Some keys are inherently per-task-id (e.g. `task-attempt-ladder:<id>`,
-// `exception-snapshot:<id>`) and need no isolation. Others are global and
-// updated via non-atomic read-modify-write:
+// `exception-snapshot:<id>`, `enqueue-record:<id>`) and need no isolation.
+// Others are global and updated via non-atomic read-modify-write:
 //
 //   - `signal-seen:<signal>` — set of task ids seen by each signal. Reset by
 //     /api/signal-counts/reset/. RMW in `_record()`.
@@ -39,8 +39,8 @@ const SAMPLE_PROJECT_URL = process.env.SAMPLE_PROJECT_URL ?? 'http://localhost:8
 // Where to put a new spec
 // ───────────────────────
 // If your spec ONLY uses per-task-id state (task lookups, exception snapshots
-// by id, attempt ladders by id) or filters on a unique group_id, it is safe
-// to leave in `parallel`. This is the common case.
+// by id, attempt ladders by id, enqueue records by id) or filters on a unique
+// group_id, it is safe to leave in `parallel`. This is the common case.
 //
 // If your spec READS or RESETS one of these GLOBAL keys:
 //   - signal-counts (the `signal-seen:<signal>` cache key)
