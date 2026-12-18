@@ -4,7 +4,7 @@ All notable changes to this project will be documented in this file.
 The format is based on [Keep a Changelog](https://keepachangelog.com/en/1.0.0/),
 and this project adheres to [Semantic Versioning](https://semver.org/spec/v2.0.0.html).
 
-## [0.4.0] (unreleased)
+## [0.4.0](https://github.com/tinuvi/django-q2-full-of-juice/tree/0.4.0) (2026-12-18)
 
 ### Added
 - `post_enqueue` signal, paired with `pre_enqueue`. Observers can now time an enqueue, or open something before it and close it afterwards, without wrapping `async_task`. A wrapper misses every caller that imported the function before it was installed. See [Signals](https://tinuvi.github.io/django-q2-full-of-juice/signals/).
