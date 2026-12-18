@@ -1,7 +1,6 @@
 """Provides task functionality."""
 
 # Standard
-import sys
 from multiprocessing import Value
 from time import sleep, time
 
@@ -81,13 +80,13 @@ def async_task(func, *args, **kwargs):
         logger.info("Enqueued [%s] %s", broker.list_key, enqueue_id)
         logger.debug("Pushed %s", tag)
         return task["id"]
-    except BaseException:
-        # not only Exception: a timeout raised into this thread, or an
-        # interrupt, also ends the attempt and has to be reported.
-        # Taken here and not in the finally block, where sys.exc_info() would
-        # also return an exception the caller is handling when it queues a task
-        # from an except block.
-        exc_info = sys.exc_info()
+    except BaseException as failure:
+        # not only Exception: a timeout or an interrupt also ends the attempt.
+        # Taken here and not in the finally block, where an exception that the
+        # caller is handling would be reported too. Built from the exception,
+        # with no call on the way: a signal handler that raises, as the timeout
+        # of a task does, runs when a call returns, and nothing was kept yet.
+        exc_info = (failure.__class__, failure, failure.__traceback__)
         raise
     finally:
         try:

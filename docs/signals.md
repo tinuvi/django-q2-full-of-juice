@@ -114,10 +114,11 @@ def enqueue_ended(sender, task, exc_info=None, **kwargs):
 ```
 
 An entry whose `post_enqueue` never comes stays in that mapping, with its task
-and the arguments of the task. It only happens in the cases of the warning
-below, and when a receiver is disconnected while an enqueue is in flight. If
-enqueues can be interrupted often where your code runs, drop the entries that
-are older than an enqueue can take.
+and the arguments of the task. That happens when the dispatch is cut short
+before it reaches your receiver, in the two ways described below, and when a
+receiver is disconnected while an enqueue is in flight. If that can happen
+often where your code runs, drop the entries that are older than an enqueue
+can take.
 
 **Write the two receivers as plain synchronous functions.** Django runs
 `async def` receivers through `async_to_sync`, each signal on its own: the two
@@ -163,6 +164,12 @@ had not called yet are skipped for that enqueue.
     `exc_info`. So the closing signal is certain for everything that happens
     before it is sent, and best effort while it is being sent: keep these
     receivers short, and do not depend on an entry that was never closed.
+
+    On Python 3.14 there is one more consequence when it is a signal handler
+    that raises, as the timeout of a task does. Landing while Django's
+    dispatcher takes the lock of the signal, it can leave that lock held, and
+    the next enqueue in that process then waits forever. `pre_enqueue` is
+    exposed to it in the same way.
 
 **Threads.** Synchronous receivers are called in the thread that called
 `async_task`.
