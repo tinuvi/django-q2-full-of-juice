@@ -18,21 +18,25 @@ const SAMPLE_PROJECT_URL = process.env.SAMPLE_PROJECT_URL ?? 'http://localhost:8
 // ────────────────────
 // The sample-project signal recorder uses Django's file-backed cache as a
 // cross-process store (workers and the web container don't share memory).
-// Some keys are inherently per-task-id (e.g. `task-attempt-ladder:<id>`,
-// `exception-snapshot:<id>`, `enqueue-record:<id>`) and need no isolation.
 // The cache is set never to cull (`MAX_ENTRIES` in sample/settings.py): at
 // Django's default of 300 entries it drops a random third of them, also the
-// ones a spec has yet to read, on a data volume kept between two runs.
-// Others are global and updated with a read-modify-write:
+// ones a spec has yet to read, once a data volume kept between runs gets
+// there.
+//
+// Some keys are inherently per-task-id (e.g. `task-attempt-ladder:<id>`,
+// `exception-snapshot:<id>`, `enqueue-record:<id>`) and need no isolation.
+// Others are global and updated with a read-modify-write, under a file lock
+// in the shared data directory so that two processes writing at the same
+// moment do not lose an entry:
 //
 //   - `signal-seen:<signal>` — set of task ids seen by each signal. Reset by
-//     /api/signal-counts/reset/. RMW in `_record()`, under a file lock so that
-//     two workers recording the same signal at once do not lose an id.
+//     /api/signal-counts/reset/. RMW in `_record()`.
 //   - `chain-progress-log` — append-only list of (signal, task_id, group_id)
 //     events. Reset by /api/chain-progress/reset/. RMW in
 //     `_append_chain_event()`.
 //
-// Two readers/resetters running concurrently can clobber each other's
+// The lock protects each write, not what a spec observes: two
+// readers/resetters running concurrently can still clobber each other's
 // observations. Three specs are affected:
 //
 //   - `signals.spec.ts` — resets signal-counts; concurrent reset wipes baseline.

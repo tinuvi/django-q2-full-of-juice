@@ -13,8 +13,9 @@ The signals fire in different processes:
 Because the workers run in separate processes from the web container, we need
 a cross-process counter. The file-backed Django cache (configured in
 sample/settings.py) is the simplest shared store available; we store one set
-of seen task ids per signal so the count is `len(set)` rather than a racy
-read-modify-write integer.
+of seen task ids per signal, so that the count is `len(set)` and a signal seen
+twice for one task counts once. Several processes change those sets with a
+read followed by a write, so they do it under a file lock.
 
 Three further artifacts pertain to the newer signals:
 
@@ -74,7 +75,7 @@ ATTEMPT_KEY_PREFIX = "task-attempt-ladder"
 ATTEMPT_KEY_TIMEOUT = 600
 ENQUEUE_RECORD_KEY_PREFIX = "enqueue-record"
 ENQUEUE_RECORD_KEY_TIMEOUT = 600
-COUNTERS_LOCK_FILE = "signal-counters.lock"
+SHARED_KEYS_LOCK_FILE = "shared-keys.lock"
 
 
 def _seen_key(signal_name):
@@ -82,18 +83,18 @@ def _seen_key(signal_name):
 
 
 @contextlib.contextmanager
-def _counters_locked():
-    """Let one process at a time change the per-signal sets.
+def _shared_keys_locked():
+    """Let one process at a time change the keys that are not per task.
 
-    Web, workers and monitor update the same cache keys with a read followed
-    by a write. Two workers recording the same signal at the same moment would
-    otherwise lose one of the ids. The lock file sits in the data directory
-    they all share.
+    Web, workers and monitor update the per-signal sets and the chain progress
+    log with a read followed by a write. Two workers recording the same signal
+    at the same moment would otherwise lose one of the ids. The lock file sits
+    in the data directory they all share.
     """
     if fcntl is None:
         yield
         return
-    with open(settings.DATA_DIR / COUNTERS_LOCK_FILE, "a") as lock:
+    with open(settings.DATA_DIR / SHARED_KEYS_LOCK_FILE, "a") as lock:
         fcntl.flock(lock, fcntl.LOCK_EX)
         try:
             yield
@@ -105,7 +106,7 @@ def _record(signal_name, task_id):
     if not task_id:
         return
     key = _seen_key(signal_name)
-    with _counters_locked():
+    with _shared_keys_locked():
         seen = cache.get(key) or set()
         if task_id in seen:
             return
@@ -162,20 +163,21 @@ def _append_chain_event(signal_name, task):
     """Append an event tuple to the chain progress log.
 
     We use a small list rather than a set because order matters — the E2E
-    suite asserts pre/post pairing. The list is read-modify-write but the
-    monitor process is a singleton, so contention is impossible here.
+    suite asserts pre/post pairing. The monitor is the only process that
+    appends, and a reset comes from the web process: the lock keeps an append
+    in flight from writing back what the reset dropped.
     """
-    log = cache.get(CHAIN_LOG_KEY) or []
-    log.append(
-        {
-            "signal": signal_name,
-            "task_id": task.get("id"),
-            "task_name": task.get("name"),
-            "group": task.get("group"),
-            "remaining_chain_length": len(task.get("chain") or []),
-        }
-    )
-    cache.set(CHAIN_LOG_KEY, log, timeout=CHAIN_LOG_TIMEOUT)
+    event = {
+        "signal": signal_name,
+        "task_id": task.get("id"),
+        "task_name": task.get("name"),
+        "group": task.get("group"),
+        "remaining_chain_length": len(task.get("chain") or []),
+    }
+    with _shared_keys_locked():
+        log = cache.get(CHAIN_LOG_KEY) or []
+        log.append(event)
+        cache.set(CHAIN_LOG_KEY, log, timeout=CHAIN_LOG_TIMEOUT)
 
 
 def _enqueue_record_key(task_id):
@@ -261,10 +263,10 @@ def signal_counts():
 def reset_signal_counts():
     # under the lock, so that a record in flight does not write back what was
     # there before the reset
-    with _counters_locked():
+    with _shared_keys_locked():
         for name in SIGNAL_NAMES:
             cache.delete(_seen_key(name))
-    cache.delete(CHAIN_LOG_KEY)
+        cache.delete(CHAIN_LOG_KEY)
 
 
 def exception_snapshot(task_id):
@@ -278,7 +280,8 @@ def chain_progress_log():
 
 
 def reset_chain_progress_log():
-    cache.delete(CHAIN_LOG_KEY)
+    with _shared_keys_locked():
+        cache.delete(CHAIN_LOG_KEY)
 
 
 def enqueue_record(task_id):
