@@ -38,6 +38,21 @@ post_spawn = Signal()
 # args: task
 pre_enqueue = Signal()
 
+# args: task, exc_info
+# Paired with `pre_enqueue`: fires once for every `pre_enqueue`, when the call
+# to `async_task` that sent it is about to return or raise. `task` is the same
+# dictionary object `pre_enqueue` received. `exc_info` is `None` when the task
+# was queued (or ran, in sync mode), otherwise the `(type, value, traceback)`
+# tuple of the exception that is leaving `async_task`. It lets observers time
+# the publish, and close what they opened on `pre_enqueue`, without wrapping
+# `async_task`.
+# Sent with `send_robust`, which contains a receiver that raises an `Exception`
+# and nothing else: what is not an `Exception` (an interrupt, a timeout raised
+# into the thread) cuts the dispatch short when it lands in one of the
+# receivers of this signal. Receivers are called in the order they were
+# connected, as for `pre_enqueue`, not in the reverse one.
+post_enqueue = Signal()
+
 # args: func, task
 pre_execute = Signal()
 

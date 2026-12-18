@@ -198,6 +198,17 @@ export interface ExceptionSnapshot {
   exception_repr?: string;
 }
 
+export interface EnqueueSignalEvent {
+  signal: 'pre_enqueue' | 'post_enqueue';
+  // Only on post_enqueue: whether the signal carried an exc_info.
+  failed?: boolean;
+}
+
+export interface EnqueueSignals {
+  task_id: string;
+  events: EnqueueSignalEvent[];
+}
+
 export interface ChainProgressEvent {
   signal: 'pre_chain_progress' | 'post_chain_progress';
   task_id: string;
@@ -260,6 +271,13 @@ export function getExceptionSnapshot(
   taskId: string,
 ): Promise<ExceptionSnapshot> {
   return getJson<ExceptionSnapshot>(request, `/api/exception-snapshot/${taskId}/`);
+}
+
+export function getEnqueueSignals(
+  request: APIRequestContext,
+  taskId: string,
+): Promise<EnqueueSignals> {
+  return getJson<EnqueueSignals>(request, `/api/enqueue-signals/${taskId}/`);
 }
 
 export function getChainProgressLog(

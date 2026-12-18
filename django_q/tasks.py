@@ -14,7 +14,7 @@ from django_q.conf import Conf, logger
 from django_q.humanhash import uuid
 from django_q.models import Schedule, Task
 from django_q.queues import Queue
-from django_q.signals import pre_enqueue
+from django_q.signals import post_enqueue, pre_enqueue
 from django_q.signing import SignedPackage
 
 
@@ -65,17 +65,45 @@ def async_task(func, *args, **kwargs):
     # finalize
     task["kwargs"] = keywords
     task["started"] = timezone.now()
-    # signal it
-    pre_enqueue.send(sender="django_q", task=task)
-    # sign it
-    pack = SignedPackage.dumps(task)
-    if task.get("sync", False):
-        return _sync(pack)
-    # push it
-    enqueue_id = broker.enqueue(pack)
-    logger.info(f"Enqueued [{broker.list_key}] {enqueue_id}")
-    logger.debug(f"Pushed {tag}")
-    return task["id"]
+    exc_info = None
+    # the try starts before pre_enqueue, so that post_enqueue is also sent when
+    # one of its receivers raises, or when something else ends the attempt
+    try:
+        # signal it
+        pre_enqueue.send(sender="django_q", task=task)
+        # sign it
+        pack = SignedPackage.dumps(task)
+        if task.get("sync", False):
+            return _sync(pack)
+        # push it
+        enqueue_id = broker.enqueue(pack)
+        logger.info("Enqueued [%s] %s", broker.list_key, enqueue_id)
+        logger.debug("Pushed %s", tag)
+        return task["id"]
+    except BaseException as failure:
+        # not only Exception: a timeout or an interrupt also ends the attempt.
+        # Taken here and not in the finally block, where an exception that the
+        # caller is handling would be reported too. Built from the exception,
+        # with no call and no loop on the way: a signal handler that raises, as
+        # the timeout of a task does, runs when a call returns or a loop jumps
+        # back, and until this line nothing was kept for the signal.
+        exc_info = (failure.__class__, failure, failure.__traceback__)
+        raise
+    finally:
+        try:
+            # send_robust: a receiver that fails must not turn a queued task
+            # into an error, nor replace the exception the caller has to see.
+            # It contains Exception only: what is not one still gets through.
+            post_enqueue.send_robust(sender="django_q", task=task, exc_info=exc_info)
+        except Exception:
+            # the dispatcher itself can fail, outside of what send_robust
+            # contains: while it logs a failed receiver that has no
+            # __qualname__, or while it starts the async receivers
+            logger.exception("Could not send post_enqueue")
+        finally:
+            # the traceback refers to this frame: drop it so that the frame
+            # leaves no cycle behind, also when the dispatch was interrupted
+            exc_info = None
 
 
 def schedule(func, *args, **kwargs):

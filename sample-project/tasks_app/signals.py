@@ -2,7 +2,9 @@
 
 The signals fire in different processes:
 
-- pre_enqueue: web (producer)
+- pre_enqueue / post_enqueue: wherever `async_task` is called. That is the web
+  process for what the E2E endpoints queue, and also the monitor (next link of
+  a chain), the scheduler, and a worker whose task queues another one
 - pre_execute: worker process (one of N)
 - post_execute: monitor process (singleton)
 - post_execute_in_worker: worker process (one of N)
@@ -11,10 +13,11 @@ The signals fire in different processes:
 Because the workers run in separate processes from the web container, we need
 a cross-process counter. The file-backed Django cache (configured in
 sample/settings.py) is the simplest shared store available; we store one set
-of seen task ids per signal so the count is `len(set)` rather than a racy
-read-modify-write integer.
+of seen task ids per signal, so that the count is `len(set)` and a signal seen
+twice for one task counts once. Several processes change those sets with a
+read followed by a write, so they do it under a file lock.
 
-Two further artifacts pertain to the new signals added in this branch:
+Three further artifacts pertain to the newer signals:
 
 - A per-task **exception snapshot** captured from the live `exc_info` triple
   passed to `post_execute_in_worker`. We can't pickle the exception object
@@ -25,14 +28,26 @@ Two further artifacts pertain to the new signals added in this branch:
 - A **chain progress log** of `(signal_name, task_id, group_id)` tuples
   appended in order each time pre/post_chain_progress fires. The E2E suite
   asserts the pre/post pairs straddle each link transition of a chain.
+- A per-task **enqueue record**: `pre_enqueue` and `post_enqueue` appended in
+  the order they fired for that task, the second one with whether it carried
+  a failure. The E2E suite asserts every queued task gets the pair, whichever
+  process queued it.
 """
 
+import contextlib
 import logging
 
+try:
+    import fcntl
+except ImportError:  # Windows has none: the per-signal sets are best effort there
+    fcntl = None
+
+from django.conf import settings
 from django.core.cache import cache
 
 from django_q.signals import (
     post_chain_progress,
+    post_enqueue,
     post_execute,
     post_execute_in_worker,
     pre_chain_progress,
@@ -58,26 +73,45 @@ CHAIN_LOG_KEY = "chain-progress-log"
 CHAIN_LOG_TIMEOUT = 600
 ATTEMPT_KEY_PREFIX = "task-attempt-ladder"
 ATTEMPT_KEY_TIMEOUT = 600
+ENQUEUE_RECORD_KEY_PREFIX = "enqueue-record"
+ENQUEUE_RECORD_KEY_TIMEOUT = 600
+SHARED_KEYS_LOCK_FILE = "shared-keys.lock"
 
 
 def _seen_key(signal_name):
     return f"{SIGNAL_KEY_PREFIX}:{signal_name}"
 
 
+@contextlib.contextmanager
+def _shared_keys_locked():
+    """Let one process at a time change the keys that are not per task.
+
+    Web, workers and monitor update the per-signal sets and the chain progress
+    log with a read followed by a write. Two workers recording the same signal
+    at the same moment would otherwise lose one of the ids. The lock file sits
+    in the data directory they all share.
+    """
+    if fcntl is None:
+        yield
+        return
+    with open(settings.DATA_DIR / SHARED_KEYS_LOCK_FILE, "a") as lock:
+        fcntl.flock(lock, fcntl.LOCK_EX)
+        try:
+            yield
+        finally:
+            fcntl.flock(lock, fcntl.LOCK_UN)
+
+
 def _record(signal_name, task_id):
     if not task_id:
         return
     key = _seen_key(signal_name)
-    # Single read-write per handler invocation. Per-signal contention is low:
-    # pre_enqueue runs in one process, post_execute in one process, and
-    # pre_execute is per-worker but worker callbacks are serialized per
-    # process. The E2E test waits for each task to finish before enqueueing
-    # the next, so worker concurrency does not collide here.
-    seen = cache.get(key) or set()
-    if task_id in seen:
-        return
-    seen.add(task_id)
-    cache.set(key, seen, timeout=SIGNAL_KEY_TIMEOUT)
+    with _shared_keys_locked():
+        seen = cache.get(key) or set()
+        if task_id in seen:
+            return
+        seen.add(task_id)
+        cache.set(key, seen, timeout=SIGNAL_KEY_TIMEOUT)
 
 
 def _exception_key(task_id):
@@ -129,24 +163,50 @@ def _append_chain_event(signal_name, task):
     """Append an event tuple to the chain progress log.
 
     We use a small list rather than a set because order matters — the E2E
-    suite asserts pre/post pairing. The list is read-modify-write but the
-    monitor process is a singleton, so contention is impossible here.
+    suite asserts pre/post pairing. The monitor is the only process that
+    appends, and a reset comes from the web process: the lock keeps an append
+    in flight from writing back what the reset dropped.
     """
-    log = cache.get(CHAIN_LOG_KEY) or []
-    log.append(
-        {
-            "signal": signal_name,
-            "task_id": task.get("id"),
-            "task_name": task.get("name"),
-            "group": task.get("group"),
-            "remaining_chain_length": len(task.get("chain") or []),
-        }
-    )
-    cache.set(CHAIN_LOG_KEY, log, timeout=CHAIN_LOG_TIMEOUT)
+    event = {
+        "signal": signal_name,
+        "task_id": task.get("id"),
+        "task_name": task.get("name"),
+        "group": task.get("group"),
+        "remaining_chain_length": len(task.get("chain") or []),
+    }
+    with _shared_keys_locked():
+        log = cache.get(CHAIN_LOG_KEY) or []
+        log.append(event)
+        cache.set(CHAIN_LOG_KEY, log, timeout=CHAIN_LOG_TIMEOUT)
+
+
+def _enqueue_record_key(task_id):
+    return f"{ENQUEUE_RECORD_KEY_PREFIX}:{task_id}"
+
+
+def _append_to_enqueue_record(signal_name, task, **details):
+    """Append one of the two enqueue signals to the record of its task.
+
+    The key is per task id, and the two signals of a task are sent one after
+    the other by the same call to ``async_task``. So this read-modify-write
+    has a single writer, and specs that read it need no isolation.
+    """
+    task_id = task.get("id")
+    if not task_id:
+        return
+    key = _enqueue_record_key(task_id)
+    events = cache.get(key) or []
+    events.append({"signal": signal_name, **details})
+    cache.set(key, events, timeout=ENQUEUE_RECORD_KEY_TIMEOUT)
 
 
 def _on_pre_enqueue(sender, task, **kwargs):
     _record("pre_enqueue", task.get("id"))
+    _append_to_enqueue_record("pre_enqueue", task)
+
+
+def _on_post_enqueue(sender, task, exc_info=None, **kwargs):
+    _append_to_enqueue_record("post_enqueue", task, failed=exc_info is not None)
 
 
 def _on_pre_execute(sender, func, task, **kwargs):
@@ -177,6 +237,7 @@ def _on_post_chain_progress(sender, task, **kwargs):
 def connect():
     """Connect all handlers. Idempotent thanks to `dispatch_uid`."""
     pre_enqueue.connect(_on_pre_enqueue, dispatch_uid="tasks_app.pre_enqueue")
+    post_enqueue.connect(_on_post_enqueue, dispatch_uid="tasks_app.post_enqueue")
     pre_execute.connect(_on_pre_execute, dispatch_uid="tasks_app.pre_execute")
     post_execute.connect(_on_post_execute, dispatch_uid="tasks_app.post_execute")
     post_execute_in_worker.connect(
@@ -200,9 +261,12 @@ def signal_counts():
 
 
 def reset_signal_counts():
-    for name in SIGNAL_NAMES:
-        cache.delete(_seen_key(name))
-    cache.delete(CHAIN_LOG_KEY)
+    # under the lock, so that a record in flight does not write back what was
+    # there before the reset
+    with _shared_keys_locked():
+        for name in SIGNAL_NAMES:
+            cache.delete(_seen_key(name))
+        cache.delete(CHAIN_LOG_KEY)
 
 
 def exception_snapshot(task_id):
@@ -216,7 +280,13 @@ def chain_progress_log():
 
 
 def reset_chain_progress_log():
-    cache.delete(CHAIN_LOG_KEY)
+    with _shared_keys_locked():
+        cache.delete(CHAIN_LOG_KEY)
+
+
+def enqueue_record(task_id):
+    """Return the enqueue signals recorded for a task, in the order they fired."""
+    return cache.get(_enqueue_record_key(task_id)) or []
 
 
 def task_attempt_ladder(task_id):

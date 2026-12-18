@@ -440,6 +440,19 @@ def get_exception_snapshot(_request, task_id):
     return JsonResponse({"found": True, **snapshot})
 
 
+def get_enqueue_signals(_request, task_id):
+    """Return the enqueue signals recorded for a task, in the order they fired.
+
+    ``pre_enqueue`` and ``post_enqueue`` are sent by the call to ``async_task``
+    that queued the task, in the process that made that call: the web process
+    for the enqueue endpoints, the monitor for the next link of a chain. The
+    ``post_enqueue`` entry says whether the signal carried a failure.
+    """
+    return JsonResponse(
+        {"task_id": task_id, "events": tasks_signals.enqueue_record(task_id)}
+    )
+
+
 def get_task_attempts(_request, task_id):
     """Return the per-attempt ladder captured by pre_execute for a task.
 
