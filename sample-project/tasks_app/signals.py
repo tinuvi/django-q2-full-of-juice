@@ -16,7 +16,7 @@ sample/settings.py) is the simplest shared store available; we store one set
 of seen task ids per signal so the count is `len(set)` rather than a racy
 read-modify-write integer.
 
-Two further artifacts pertain to the new signals added in this branch:
+Three further artifacts pertain to the newer signals:
 
 - A per-task **exception snapshot** captured from the live `exc_info` triple
   passed to `post_execute_in_worker`. We can't pickle the exception object
@@ -33,8 +33,15 @@ Two further artifacts pertain to the new signals added in this branch:
   process queued it.
 """
 
+import contextlib
 import logging
 
+try:
+    import fcntl
+except ImportError:  # Windows has none: the per-signal sets are best effort there
+    fcntl = None
+
+from django.conf import settings
 from django.core.cache import cache
 
 from django_q.signals import (
@@ -67,23 +74,43 @@ ATTEMPT_KEY_PREFIX = "task-attempt-ladder"
 ATTEMPT_KEY_TIMEOUT = 600
 ENQUEUE_RECORD_KEY_PREFIX = "enqueue-record"
 ENQUEUE_RECORD_KEY_TIMEOUT = 600
+COUNTERS_LOCK_FILE = "signal-counters.lock"
 
 
 def _seen_key(signal_name):
     return f"{SIGNAL_KEY_PREFIX}:{signal_name}"
 
 
+@contextlib.contextmanager
+def _counters_locked():
+    """Let one process at a time change the per-signal sets.
+
+    Web, workers and monitor update the same cache keys with a read followed
+    by a write. Two workers recording the same signal at the same moment would
+    otherwise lose one of the ids. The lock file sits in the data directory
+    they all share.
+    """
+    if fcntl is None:
+        yield
+        return
+    with open(settings.DATA_DIR / COUNTERS_LOCK_FILE, "a") as lock:
+        fcntl.flock(lock, fcntl.LOCK_EX)
+        try:
+            yield
+        finally:
+            fcntl.flock(lock, fcntl.LOCK_UN)
+
+
 def _record(signal_name, task_id):
     if not task_id:
         return
     key = _seen_key(signal_name)
-    # Single read-write per handler invocation, with no lock: two processes
-    # recording the same signal at the same moment lose one of the ids.
-    seen = cache.get(key) or set()
-    if task_id in seen:
-        return
-    seen.add(task_id)
-    cache.set(key, seen, timeout=SIGNAL_KEY_TIMEOUT)
+    with _counters_locked():
+        seen = cache.get(key) or set()
+        if task_id in seen:
+            return
+        seen.add(task_id)
+        cache.set(key, seen, timeout=SIGNAL_KEY_TIMEOUT)
 
 
 def _exception_key(task_id):
@@ -232,8 +259,11 @@ def signal_counts():
 
 
 def reset_signal_counts():
-    for name in SIGNAL_NAMES:
-        cache.delete(_seen_key(name))
+    # under the lock, so that a record in flight does not write back what was
+    # there before the reset
+    with _counters_locked():
+        for name in SIGNAL_NAMES:
+            cache.delete(_seen_key(name))
     cache.delete(CHAIN_LOG_KEY)
 
 

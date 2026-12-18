@@ -59,6 +59,10 @@ CACHES = {
     "default": {
         "BACKEND": "django.core.cache.backends.filebased.FileBasedCache",
         "LOCATION": str(DATA_DIR / "django-cache"),
+        # Never cull. At the default of 300 entries the backend drops a third of
+        # them at random, also the ones a spec has yet to read, and a data
+        # volume kept between two local runs gets there.
+        "OPTIONS": {"MAX_ENTRIES": 1_000_000},
     },
 }
 
