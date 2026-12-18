@@ -84,8 +84,9 @@ def async_task(func, *args, **kwargs):
         # not only Exception: a timeout or an interrupt also ends the attempt.
         # Taken here and not in the finally block, where an exception that the
         # caller is handling would be reported too. Built from the exception,
-        # with no call on the way: a signal handler that raises, as the timeout
-        # of a task does, runs when a call returns, and nothing was kept yet.
+        # with no call and no loop on the way: a signal handler that raises, as
+        # the timeout of a task does, runs when a call returns or a loop jumps
+        # back, and until this line nothing was kept for the signal.
         exc_info = (failure.__class__, failure, failure.__traceback__)
         raise
     finally:

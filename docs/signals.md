@@ -165,11 +165,12 @@ had not called yet are skipped for that enqueue.
     before it is sent, and best effort while it is being sent: keep these
     receivers short, and do not depend on an entry that was never closed.
 
-    On Python 3.14 there is one more consequence when it is a signal handler
-    that raises, as the timeout of a task does. Landing while Django's
-    dispatcher takes the lock of the signal, it can leave that lock held, and
-    the next enqueue in that process then waits forever. `pre_enqueue` is
-    exposed to it in the same way.
+    On Python 3.14 there is one more consequence, and it is not specific to
+    these signals. An exception that a signal handler raises can land while a
+    lock is being taken and leave it held. The lock of a signal in Django's
+    dispatcher is one of them: a process that carries on after such an
+    interrupt then waits forever on its next enqueue. `pre_enqueue` is exposed
+    in the same way.
 
 **Threads.** Synchronous receivers are called in the thread that called
 `async_task`.
