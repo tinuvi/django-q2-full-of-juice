@@ -54,6 +54,9 @@ WORKER_DEATH = "death"
 # after the sentinel was terminated by a signal
 STOP_REQUEST_GRACE = 0.5
 
+# Seconds between two rounds of the scheduler
+SCHEDULER_INTERVAL = 30
+
 # Seconds the guard waits for a worker's timer lock before moving on
 TIMER_LOCK_ACQUIRE_TIMEOUT = 0.1
 
@@ -293,6 +296,7 @@ class Sentinel:
         self.pusher = None
         self.heartbeat = Heartbeat(Conf.HEARTBEAT_FILE)
         self.worker_was_killed = False
+        self.reported_at = None
         if start:
             self.start()
 
@@ -591,6 +595,26 @@ class Sentinel:
         """Tells that the sentinel is alive, and what the cluster is doing."""
         self.heartbeat.beat()
         Stat(self).save()
+        self.reported_at = monotonic()
+
+    def go_on_with_the_round(self) -> bool:
+        """
+        Between two schedules of a round of the scheduler. With thousands of them due
+        a round takes minutes, and the guard loop waits for it: do its work here.
+        """
+        if monotonic() - self.reported_at >= Conf.GUARD_CYCLE:
+            self.check_processes()
+            self.report()
+        return not self.stop_event.is_set()
+
+    def check_processes(self):
+        """Replaces the processes that are gone, and the workers that timed out."""
+        for p in list(self.pool):
+            self.check_worker(p, Conf.GUARD_CYCLE)
+        if not self.monitor.is_alive():
+            self.reincarnate(self.monitor)
+        if not self.pusher.is_alive():
+            self.reincarnate(self.pusher)
 
     def guard(self):
         logger.info(
@@ -613,24 +637,18 @@ class Sentinel:
         counter = 0
         cycle = Conf.GUARD_CYCLE  # guard loop sleep in seconds
         # Guard loop. Runs at least once
-        while not self.stop_event.is_set() or not counter:
-            # Check Workers
-            for p in list(self.pool):
-                self.check_worker(p, cycle)
-            # Check Monitor
-            if not self.monitor.is_alive():
-                self.reincarnate(self.monitor)
-            # Check Pusher
-            if not self.pusher.is_alive():
-                self.reincarnate(self.pusher)
+        while True:
+            self.check_processes()
             # Call scheduler once a minute (or so)
             counter += cycle
-            if counter >= 30 and Conf.SCHEDULER:
+            if counter >= SCHEDULER_INTERVAL and Conf.SCHEDULER:
                 counter = 0
-                scheduler(broker=self.broker)
+                scheduler(broker=self.broker, go_on=self.go_on_with_the_round)
             # Save current status
             self.report()
             sleep(cycle)
+            if self.stop_event.is_set():
+                break
         self.stop()
 
     def check_worker(self, process, cycle):

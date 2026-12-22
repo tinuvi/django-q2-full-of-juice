@@ -5,22 +5,29 @@ import signal
 import tempfile
 import time
 import uuid
+from datetime import timedelta
 from multiprocessing import Event
 from pathlib import Path
 from unittest import mock
 
 from django.core.cache import cache
 from django.core.exceptions import ImproperlyConfigured
+from django.db import connection
 from django.test import SimpleTestCase, TransactionTestCase
 
+from django_q import cluster as cluster_module
 from django_q.brokers import get_broker
 from django_q.cluster import Sentinel
 from django_q.conf import Conf
 from django_q.heartbeat import Heartbeat
+from django_q.models import OrmQ, Schedule, Task
+from django_q.scheduler import due_schedules
+from django_q.signals import pre_enqueue
 from django_q.status import Stat
 from tests.test_abnormal_death import (
     LOGGER_NAME,
     RealClusterTestCase,
+    SentinelUnitTestCase,
     is_running,
     run_qcluster_command,
     wait_until,
@@ -226,6 +233,42 @@ class SentinelHeartbeatTests(HeartbeatDirectoryMixin, TransactionTestCase):
         for date in dates:
             self.assertAlmostEqual(date, time.time(), delta=30)
 
+    def count_laps_until_the_stop(self, laps):
+        """How many times the guard loop runs when it is told to stop in this lap."""
+        ran = []
+
+        def stop_in_time(sentinel, *args):
+            ran.append(1)
+            if len(ran) >= laps:
+                self.stop_event.set()
+            if len(ran) > laps + 5:
+                raise AssertionError("the guard loop does not end")
+
+        with mock.patch.object(Sentinel, "check_worker", stop_in_time):
+            self.run_sentinel()
+        return len(ran)
+
+    def test_the_guard_loop_ends_in_the_lap_of_the_stop(self):
+        # with a guard cycle as long as the interval, every lap runs the scheduler
+        for interval in (30, Conf.GUARD_CYCLE):
+            for laps in (1, 3):
+                with (
+                    self.subTest(interval=interval, laps=laps),
+                    mock.patch.object(cluster_module, "SCHEDULER_INTERVAL", interval),
+                    mock.patch.object(cluster_module, "scheduler") as scheduler,
+                    mock.patch.object(Conf, "SCHEDULER", True),
+                ):
+                    self.stop_event.clear()
+                    self.assertEqual(self.count_laps_until_the_stop(laps), laps)
+                    self.assertEqual(
+                        scheduler.call_count, 0 if interval == 30 else laps
+                    )
+
+    def test_the_guard_loop_runs_once_even_when_already_told_to_stop(self):
+        self.stop_event.set()
+
+        self.assertEqual(self.count_laps_until_the_stop(1), 1)
+
     def test_a_write_error_does_not_end_the_cluster(self):
         cycles = []
 
@@ -380,6 +423,72 @@ class ClusterHeartbeatTests(HeartbeatDirectoryMixin, RealClusterTestCase):
 
         self.assert_goes_on(cluster)
 
+    def start_a_long_round(self, schedules):
+        """A cluster whose scheduler takes 0.1 seconds for each of these schedules."""
+        self.patch_conf(SCHEDULER=True)
+        patcher = mock.patch.object(cluster_module, "SCHEDULER_INTERVAL", 0.1)
+        patcher.start()
+        self.addCleanup(patcher.stop)
+
+        def take_a_moment(sender, task, **kwargs):
+            time.sleep(0.1)
+
+        pre_enqueue.connect(take_a_moment)
+        self.addCleanup(pre_enqueue.disconnect, take_a_moment)
+        Schedule.objects.bulk_create(
+            Schedule(func="math.floor", args="1.5", cluster=self.queue)
+            for _ in range(schedules)
+        )
+        # not to be shared with the processes of the cluster
+        connection.close()
+        runner = self.start_qcluster_command()
+        self.assertTrue(wait_until(lambda: len(due_schedules()) < schedules - 5, 10))
+        return runner
+
+    def test_goes_on_during_a_long_round_of_the_scheduler(self):
+        runner = self.start_a_long_round(300)
+        over = time.monotonic() + 3
+        before = self.stat(runner).timestamp
+
+        silence = self.longest_silence(lambda: time.monotonic() > over)
+
+        self.assertLess(silence, 1)
+        # the status too, and it is still the same round
+        self.assertGreater(self.stat(runner).timestamp, before + timedelta(seconds=2))
+        self.assertGreater(len(due_schedules()), 100)
+
+    def test_a_long_round_of_the_scheduler_does_not_leave_the_cluster_without_workers(
+        self,
+    ):
+        self.patch_conf(RECYCLE=1)
+        self.start_a_long_round(300)
+
+        # each of them by a new worker
+        self.assertTrue(wait_until(lambda: Task.objects.count() >= 10, 15))
+        self.assertGreater(len(due_schedules()), 100)
+
+    def test_a_death_during_a_long_round_of_the_scheduler_ends_the_cluster(self):
+        self.patch_conf(EXIT_ON_ABNORMAL_DEATH=True)
+        runner = self.start_a_long_round(300)
+
+        os.kill(self.stat(runner).workers[0], signal.SIGKILL)
+
+        self.assert_exits_in_time(runner, Conf.ABNORMAL_DEATH_EXIT_CODE)
+        self.assertGreater(len(due_schedules()), 100)
+
+    def test_a_long_round_of_the_scheduler_ends_when_the_cluster_stops(self):
+        runner = self.start_a_long_round(300)
+
+        os.kill(runner.pid, signal.SIGTERM)
+
+        self.assert_exits_in_time(runner, 0, 10)
+        left = len(due_schedules())
+        self.assertGreater(left, 200)
+        # nothing was lost on the way
+        self.assertEqual(left, Schedule.objects.count())
+        ran = Task.objects.count() + OrmQ.objects.filter(key=self.queue).count()
+        self.assertEqual(ran + left, 300)
+
     def test_qcluster_fails_when_the_file_can_not_be_written(self):
         path = self.directory / "missing" / "heartbeat"
         self.patch_conf(HEARTBEAT_FILE=str(path))
@@ -399,6 +508,29 @@ class ClusterHeartbeatTests(HeartbeatDirectoryMixin, RealClusterTestCase):
 
         os.kill(runner.pid, signal.SIGTERM)
         self.assert_exits_in_time(runner, 0, 30)
+
+
+class BetweenSchedulesTests(SentinelUnitTestCase):
+    def test_does_the_work_of_the_guard_at_most_once_in_a_guard_cycle(self):
+        self.patch_conf(GUARD_CYCLE=0.5)
+        clock = self.patch(cluster_module, "monotonic", return_value=100)
+        beat = self.patch(self.sentinel.heartbeat, "beat")
+        save = self.patch(Stat, "save")
+        check = self.patch(self.sentinel, "check_processes")
+        self.sentinel.report()
+
+        for seconds, reports in ((0, 1), (0.4, 1), (0.5, 2), (0.9, 2), (1.1, 3)):
+            clock.return_value = 100 + seconds
+            self.assertTrue(self.sentinel.go_on_with_the_round())
+            self.assertEqual(beat.call_count, reports, seconds)
+            self.assertEqual(save.call_count, reports, seconds)
+            self.assertEqual(check.call_count, reports - 1, seconds)
+
+    def test_a_request_to_stop_ends_the_round(self):
+        self.sentinel.report()
+        self.sentinel.stop_event.set()
+
+        self.assertFalse(self.sentinel.go_on_with_the_round())
 
 
 class StatValidityTests(TransactionTestCase):
