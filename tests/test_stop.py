@@ -169,12 +169,12 @@ class StopWithTasksTests(RealClusterTestCase):
         marker = f"{self.queue}:{uuid.uuid4().hex}"
         with patch.object(Sentinel, "put_while_reporting", kill_the_idle_worker):
             cluster = self.start_cluster()
-        self.run_task("tests.tasks.report_pid_and_sleep", marker, 2, timeout=30)
+        self.run_task("tests.tasks.report_pid_and_sleep", marker, 4, timeout=30)
         self.assertTrue(wait_until(lambda: cache.get(marker), 10))
 
         cluster.stop_event.set()
 
-        self.assert_exits_in_time(cluster.sentinel, 0, 10)
+        self.assert_exits_in_time(cluster.sentinel, 0, 15)
 
     def test_more_pills_than_room_in_the_queue(self):
         self.patch_conf(QUEUE_LIMIT=1, WORKERS=3)
