@@ -13,6 +13,7 @@ from django.utils import timezone
 from django_q.arguments import read_arguments, refuse_unreadable_arguments
 from django_q.brokers import get_broker
 from django_q.conf import Conf, logger
+from django_q.current import current_run, running
 from django_q.exceptions import ScheduleArgumentsError
 from django_q.humanhash import uuid
 from django_q.models import OrmQ, Schedule, Task
@@ -318,6 +319,20 @@ def has_pending_run(name):
     # table to the other in between and be in none of them.
     found = [rows.order_by().values_list(SQLValue(1)) for rows in (scheduled, queued)]
     return found[0].union(found[1], all=True).exists()
+
+
+def end_schedule():
+    """
+    Called by a task, ask for the end of the schedule that created it.
+
+    The schedule is deleted as soon as the function returns. When the task fails it
+    goes on, and so does one that was armed again since this run was created.
+
+    :return: whether the task comes from a schedule. If not, there is nothing to end.
+    :rtype: bool
+    """
+    run = current_run()
+    return run is not None and run.ask_to_end_schedule()
 
 
 def schedule_arguments(schedule):
@@ -985,9 +1000,12 @@ def _sync(pack):
     task = SignedPackage.loads(pack)
     task_queue.put(task)
     task_queue.put("STOP")
-    worker(task_queue, result_queue, get_context().Value("f", -1))
-    result_queue.put("STOP")
-    monitor(result_queue)
+    # Inline within the function of another task, its hook and the receivers of its
+    # signals are not part of that one. In a cluster they would be in other processes.
+    with running({}):
+        worker(task_queue, result_queue, get_context().Value("f", -1))
+        result_queue.put("STOP")
+        monitor(result_queue)
     task_queue.close()
     task_queue.join_thread()
     result_queue.close()

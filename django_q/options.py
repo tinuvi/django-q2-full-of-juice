@@ -38,6 +38,15 @@ class Origin(NamedTuple):
     name: Optional[str]
     revision: Optional[int]
 
+    @classmethod
+    def of(cls, task):
+        """The origin in the package of a task, `None` when no schedule made it."""
+        try:
+            return cls(**task["schedule"])
+        except (KeyError, TypeError):
+            # a receiver of the signals can have a key of its own with this name
+            return None
+
 
 def refuse_unknown_options(q_options, known=TASK_OPTIONS):
     """
