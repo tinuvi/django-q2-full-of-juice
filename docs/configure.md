@@ -154,9 +154,35 @@ The above `save_limit` for successful tasks can be fine tuned per task type usin
  - Other possible values are `"func"`, `"name"`, `None`
  - Defaults to `None`
 
+<a id="guard_cycle"></a>
 ## guard_cycle
 
 Guard loop sleep in seconds, must be greater than 0 and less than 60.
+
+The [status](monitor.md#status) of the cluster is renewed in every cycle and stays valid for 10 seconds plus two cycles.
+
+<a id="heartbeat_file"></a>
+## heartbeat_file
+
+Path of a file whose modification date the [sentinel](architecture.md#sentinel) updates in every [guard cycle](#guard_cycle), so that a probe can tell that the cluster is alive without loading Django. Defaults to `None`, which writes no file.
+
+```python
+Q_CLUSTER = {
+    'name': 'myproject',
+    'heartbeat_file': '/tmp/qcluster.heartbeat',
+}
+```
+
+- The file only shows up once the cluster is up. What a previous run left is removed at the start.
+- The date keeps being updated while the cluster stops, for as long as the running tasks take to finish. The file is not removed at the end.
+- The cluster does not start when the file can not be written, and `python manage.py qcluster` exits with a non-zero code. The directory has to exist and to be writable, even when the file is already there. A file that is itself a mount does not work either.
+- It does not start either when the path holds anything other than an empty file. That is not a heartbeat, so it is never deleted.
+- When the file can not be written later on, the cluster goes on. An `ERROR` is logged once, until it can be written again.
+
+See [health checks](cluster.md#health_checks) for a probe.
+
+!!! warning
+    Clusters that run in the same container or host need a path of their own, otherwise one of them hides that another is gone. Set it in [ALT_CLUSTERS](#alt-clusters).
 
 <a id="exit_on_abnormal_death"></a>
 ## exit_on_abnormal_death

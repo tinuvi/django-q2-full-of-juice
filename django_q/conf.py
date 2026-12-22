@@ -25,11 +25,6 @@ except ImportError:
     psutil = None
 
 try:
-    from croniter import croniter
-except ImportError:
-    croniter = None
-
-try:
     import resource
 except ModuleNotFoundError:
     resource = None
@@ -43,6 +38,22 @@ try:
     from prometheus_client import multiprocess as prometheus_multiprocess
 except ModuleNotFoundError:
     prometheus_multiprocess = None
+
+
+def __getattr__(name):
+    """
+    Imports croniter when it is first asked for, `None` if it is not installed.
+    Some of its versions run a subprocess on import, which nobody should pay for
+    without a cron expression at hand.
+    """
+    if name != "croniter":
+        raise AttributeError(f"module {__name__!r} has no attribute {name!r}")
+    global croniter
+    try:
+        from croniter import croniter
+    except ImportError:
+        croniter = None
+    return croniter
 
 
 # Settings of the brokers this fork no longer ships
@@ -85,6 +96,23 @@ def check_removed_settings(conf: dict):
         "Q_CLUSTER has settings of brokers that django-q2-full-of-juice no longer "
         f"ships: {names}. They are ignored, remove them."
     )
+
+
+class QueueSizeSupport:
+    """
+    Tells if the size of a queue is available. Found out on first use and not on
+    import: a queue takes semaphores and, unless processes are started with fork,
+    a resource tracker process that outlives short commands.
+    """
+
+    def __get__(self, instance, owner):
+        # OSX doesn't implement qsize because of missing sem_getvalue()
+        try:
+            supported = Queue().qsize() == 0
+        except (NotImplementedError, OSError):
+            supported = False
+        owner.QSIZE = supported
+        return supported
 
 
 class Conf:
@@ -152,6 +180,10 @@ class Conf:
 
     # Guard loop sleep in seconds. Should be between 0 and 60 seconds.
     GUARD_CYCLE = conf.get("guard_cycle", 0.5)
+
+    # Path of a file whose date the sentinel updates in every guard cycle, for
+    # probes that can not afford to load Django. Off by default.
+    HEARTBEAT_FILE = conf.get("heartbeat_file", None)
 
     # Exit the whole cluster with a non-zero code when a worker, the pusher or the
     # monitor dies abnormally, instead of reincarnating it over queues the dead
@@ -262,11 +294,8 @@ class Conf:
     # Optional attempt count. set to 0 for infinite attempts
     MAX_ATTEMPTS = conf.get("max_attempts", 0)
 
-    # OSX doesn't implement qsize because of missing sem_getvalue()
-    try:
-        QSIZE = Queue().qsize() == 0
-    except (NotImplementedError, OSError):
-        QSIZE = False
+    # Whether the size of the internal queues is available
+    QSIZE = QueueSizeSupport()
 
     # Getting the signal names
     SIGNAL_NAMES = dict(

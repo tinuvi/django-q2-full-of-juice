@@ -1,0 +1,414 @@
+import multiprocessing
+import os
+import shutil
+import signal
+import tempfile
+import time
+import uuid
+from multiprocessing import Event
+from pathlib import Path
+from unittest import mock
+
+from django.core.cache import cache
+from django.core.exceptions import ImproperlyConfigured
+from django.test import SimpleTestCase, TransactionTestCase
+
+from django_q.brokers import get_broker
+from django_q.cluster import Sentinel
+from django_q.conf import Conf
+from django_q.heartbeat import Heartbeat
+from django_q.status import Stat
+from tests.test_abnormal_death import (
+    LOGGER_NAME,
+    RealClusterTestCase,
+    is_running,
+    run_qcluster_command,
+    wait_until,
+)
+
+LONG_AGO = 1_000_000_000
+
+
+class HeartbeatDirectoryMixin:
+    def setUp(self):
+        super().setUp()
+        self.directory = Path(tempfile.mkdtemp())
+        self.addCleanup(shutil.rmtree, self.directory, ignore_errors=True)
+        self.path = self.directory / "heartbeat"
+
+    def leave_from_a_previous_run(self):
+        self.path.touch()
+        os.utime(self.path, (LONG_AGO, LONG_AGO))
+
+
+class HeartbeatTests(HeartbeatDirectoryMixin, SimpleTestCase):
+    def test_does_nothing_without_a_path(self):
+        for path in (None, ""):
+            with self.subTest(path=path):
+                heartbeat = Heartbeat(path)
+                heartbeat.prepare()
+                heartbeat.beat()
+        self.assertEqual(os.listdir(self.directory), [])
+
+    def test_is_off_by_default(self):
+        self.assertIsNone(Conf.HEARTBEAT_FILE)
+
+    def test_a_beat_creates_the_file_and_then_updates_its_date(self):
+        heartbeat = Heartbeat(str(self.path))
+        heartbeat.beat()
+        self.assertEqual(self.path.stat().st_size, 0)
+        os.utime(self.path, (LONG_AGO, LONG_AGO))
+
+        heartbeat.beat()
+
+        self.assertAlmostEqual(self.path.stat().st_mtime, time.time(), delta=5)
+
+    def test_prepare_removes_the_file_of_a_previous_run(self):
+        self.leave_from_a_previous_run()
+
+        Heartbeat(self.path).prepare()
+
+        self.assertEqual(os.listdir(self.directory), [])
+
+    def test_prepare_never_shows_the_file(self):
+        # not even while it tests whether it can be written
+        with mock.patch("os.open", wraps=os.open) as opened:
+            Heartbeat(self.path).prepare()
+
+        paths = [str(call.args[0]) for call in opened.call_args_list]
+        self.assertTrue(paths, "the directory was not tested")
+        self.assertNotIn(str(self.path), paths)
+        self.assertEqual(os.listdir(self.directory), [])
+
+    def test_prepare_refuses_a_directory_that_does_not_exist(self):
+        path = self.directory / "missing" / "heartbeat"
+
+        with self.assertRaisesMessage(ImproperlyConfigured, str(path)):
+            Heartbeat(path).prepare()
+
+    def test_prepare_refuses_a_directory_it_can_not_write_to(self):
+        # the suite may run as root, whom permissions do not stop
+        denied = PermissionError(13, "Permission denied")
+        with (
+            mock.patch("django_q.heartbeat.tempfile.TemporaryFile", side_effect=denied),
+            self.assertRaisesMessage(ImproperlyConfigured, "Permission denied"),
+        ):
+            Heartbeat(self.path).prepare()
+
+    def test_prepare_refuses_a_leftover_it_can_not_remove(self):
+        self.leave_from_a_previous_run()
+        denied = PermissionError(1, "Operation not permitted")
+        with (
+            mock.patch.object(Path, "unlink", side_effect=denied),
+            self.assertRaisesMessage(ImproperlyConfigured, "Operation not permitted"),
+        ):
+            Heartbeat(self.path).prepare()
+
+    def test_prepare_never_deletes_what_is_not_a_heartbeat(self):
+        document = self.directory / "document"
+        document.write_text("important")
+        folder = self.directory / "folder"
+        folder.mkdir()
+        link = self.directory / "link"
+        link.symlink_to(document)
+
+        for path in (document, folder, link):
+            with (
+                self.subTest(path=path.name),
+                self.assertRaisesMessage(ImproperlyConfigured, "not an empty file"),
+            ):
+                Heartbeat(path).prepare()
+
+        self.assertEqual(document.read_text(), "important")
+        self.assertEqual(
+            sorted(os.listdir(self.directory)), ["document", "folder", "link"]
+        )
+
+    def test_a_streak_of_failures_is_logged_once(self):
+        heartbeat = Heartbeat(self.directory / "folder" / "heartbeat")
+
+        with self.assertLogs(LOGGER_NAME, "INFO") as logs:
+            for __ in range(3):
+                heartbeat.beat()
+            heartbeat.path.parent.mkdir()
+            for __ in range(3):
+                heartbeat.beat()
+            shutil.rmtree(heartbeat.path.parent)
+            for __ in range(3):
+                heartbeat.beat()
+
+        self.assertEqual(
+            [(record.levelname, record.args[0]) for record in logs.records],
+            [
+                ("ERROR", heartbeat.path),
+                ("INFO", heartbeat.path),
+                ("ERROR", heartbeat.path),
+            ],
+        )
+        self.assertIn("No such file or directory", logs.output[0])
+
+
+class SentinelHeartbeatTests(HeartbeatDirectoryMixin, TransactionTestCase):
+    """Runs the sentinel in this process, with real workers."""
+
+    def setUp(self):
+        super().setUp()
+        self.broker = get_broker(f"heartbeat_{uuid.uuid4().hex}")
+        self.addCleanup(self.broker.delete_queue)
+        for name, value in {
+            "HEARTBEAT_FILE": str(self.path),
+            "WORKERS": 1,
+            "SCHEDULER": False,
+            "GUARD_CYCLE": 0.05,
+        }.items():
+            patcher = mock.patch.object(Conf, name, value)
+            patcher.start()
+            self.addCleanup(patcher.stop)
+        for signum in (signal.SIGTERM, signal.SIGINT):
+            self.addCleanup(signal.signal, signum, signal.getsignal(signum))
+        self.start_event = Event()
+        self.stop_event = Event()
+
+    def run_sentinel(self):
+        Sentinel(
+            self.stop_event, self.start_event, uuid.uuid4(), self.broker, start=True
+        )
+
+    def test_the_file_shows_up_only_once_the_cluster_is_up(self):
+        self.leave_from_a_previous_run()
+        seen = {}
+        ping, spawn = type(self.broker).ping, Sentinel.spawn_process
+
+        def record_ping(broker):
+            seen["ping"] = self.path.exists()
+            return ping(broker)
+
+        def record_spawn(sentinel, target, *args):
+            process = spawn(sentinel, target, *args)
+            seen[f"{target.__name__} started"] = self.path.exists()
+            return process
+
+        def record_running(sentinel, *args):
+            seen["running"] = self.path.exists()
+            self.stop_event.set()
+
+        with (
+            mock.patch.object(type(self.broker), "ping", record_ping),
+            mock.patch.object(Sentinel, "spawn_process", record_spawn),
+            mock.patch.object(Sentinel, "check_worker", record_running),
+        ):
+            self.run_sentinel()
+
+        self.assertEqual(
+            seen,
+            {
+                "ping": False,
+                "worker started": False,
+                "monitor started": False,
+                "pusher started": False,
+                "running": True,
+            },
+        )
+
+    def test_every_guard_cycle_updates_the_date(self):
+        dates = []
+
+        def count_cycles(sentinel, *args):
+            dates.append(self.path.stat().st_mtime)
+            os.utime(self.path, (LONG_AGO, LONG_AGO))
+            if len(dates) == 5:
+                self.stop_event.set()
+
+        with mock.patch.object(Sentinel, "check_worker", count_cycles):
+            self.run_sentinel()
+
+        self.assertEqual(len(dates), 5)
+        for date in dates:
+            self.assertAlmostEqual(date, time.time(), delta=30)
+
+    def test_a_write_error_does_not_end_the_cluster(self):
+        cycles = []
+
+        def lose_the_directory(sentinel, *args):
+            cycles.append(sentinel.pusher.is_alive())
+            shutil.rmtree(self.directory, ignore_errors=True)
+            if len(cycles) == 5:
+                self.stop_event.set()
+
+        with (
+            mock.patch.object(Sentinel, "check_worker", lose_the_directory),
+            self.assertLogs(LOGGER_NAME, "ERROR") as logs,
+        ):
+            self.run_sentinel()
+
+        self.assertEqual(cycles, [True] * 5)
+        self.assertEqual(len(logs.records), 1)
+        self.assertIn(str(self.path), logs.output[0])
+
+    def test_a_leftover_is_removed_even_if_the_cluster_does_not_start(self):
+        self.leave_from_a_previous_run()
+        unreachable = ConnectionError("unreachable")
+        with (
+            mock.patch.object(type(self.broker), "ping", side_effect=unreachable),
+            self.assertRaises(ConnectionError),
+        ):
+            self.run_sentinel()
+
+        self.assertFalse(self.path.exists())
+
+
+class ClusterHeartbeatTests(HeartbeatDirectoryMixin, RealClusterTestCase):
+    def setUp(self):
+        super().setUp()
+        self.patch_conf(HEARTBEAT_FILE=str(self.path), GUARD_CYCLE=0.1)
+
+    def longest_silence(self, is_over, timeout=30):
+        """Seconds the file went without a new date until `is_over`."""
+        longest = 0
+        deadline = time.monotonic() + timeout
+        while not is_over():
+            self.assertLess(time.monotonic(), deadline, "the cluster did not stop")
+            longest = max(longest, time.time() - self.path.stat().st_mtime)
+            time.sleep(0.02)
+        return longest
+
+    def stop_during_a_task(self, waiting_tasks, payload=None, seconds=3):
+        """A cluster that was told to stop, with its only worker in a task."""
+        cluster = self.start_cluster()
+        started = f"{self.queue}:{uuid.uuid4().hex}"
+        task = "tests.tasks.report_pid_and_sleep"
+        self.run_task(task, started, seconds)
+        self.assertTrue(wait_until(lambda: cache.get(started), 10))
+        for number in range(waiting_tasks):
+            self.run_task(task, f"{self.queue}:{number}", 0, payload)
+        self.assertTrue(
+            wait_until(
+                lambda: self.stat(cluster).task_q_size
+                == min(waiting_tasks, Conf.QUEUE_LIMIT),
+                10,
+            ),
+            "the pusher did not pick up the tasks",
+        )
+        cluster.stop_event.set()
+        return cluster
+
+    def assert_goes_on(self, cluster):
+        silence = self.longest_silence(lambda: not cluster.sentinel.is_alive())
+        self.assertEqual(cluster.sentinel.exitcode, 0)
+        self.assertLess(silence, 1.5)
+
+    def assert_exits_when_killed(self, cluster, pusher_is_gone=True):
+        """Kill the worker once the stop procedure is waiting, and not before."""
+        stat = self.find_stat(cluster)
+        if pusher_is_gone:
+            self.assertTrue(wait_until(lambda: not is_running(stat.pusher), 10))
+        time.sleep(1)
+        self.assertTrue(cluster.sentinel.is_alive())
+        self.assertEqual(is_running(stat.pusher), not pusher_is_gone)
+
+        os.kill(stat.workers[0], signal.SIGKILL)
+
+        self.assert_exits_in_time(cluster.sentinel, Conf.ABNORMAL_DEATH_EXIT_CODE)
+
+    def test_goes_on_while_the_cluster_waits_for_a_task_to_stop(self):
+        self.assert_goes_on(self.stop_during_a_task(waiting_tasks=0))
+
+    def test_goes_on_while_the_task_queue_is_full(self):
+        # no room for what tells the workers to stop until one of them is done
+        self.patch_conf(QUEUE_LIMIT=1)
+        self.assert_goes_on(self.stop_during_a_task(waiting_tasks=1))
+
+    def test_a_death_while_the_task_queue_is_full_ends_the_cluster(self):
+        self.patch_conf(QUEUE_LIMIT=1, EXIT_ON_ABNORMAL_DEATH=True)
+        self.assert_exits_when_killed(self.stop_during_a_task(1, seconds=60))
+
+    def test_goes_on_while_the_pipe_of_the_task_queue_is_full(self):
+        # there is room in the queue, but the task takes the 16 pages of its pipe
+        self.patch_conf(QUEUE_LIMIT=10)
+        self.assert_goes_on(self.stop_during_a_task(1, payload="x" * 62_500))
+
+    def test_a_death_while_the_pipe_of_the_task_queue_is_full_ends_the_cluster(self):
+        self.patch_conf(QUEUE_LIMIT=10, EXIT_ON_ABNORMAL_DEATH=True)
+        self.assert_exits_when_killed(
+            self.stop_during_a_task(1, payload="x" * 62_500, seconds=60)
+        )
+
+    def test_goes_on_while_the_pusher_is_still_handing_over_tasks(self):
+        # three times what the pipe takes: the pusher can not leave
+        self.patch_conf(QUEUE_LIMIT=10)
+        self.assert_goes_on(self.stop_during_a_task(1, payload="x" * 200_000))
+
+    def test_a_death_while_the_pusher_hands_over_tasks_ends_the_cluster(self):
+        # the pusher waits for room in the queue, or at its exit for room in the pipe
+        for limit, waiting, payload in ((1, 3, None), (10, 1, "x" * 200_000)):
+            with self.subTest(queue_limit=limit):
+                self.patch_conf(QUEUE_LIMIT=limit, EXIT_ON_ABNORMAL_DEATH=True)
+                cluster = self.stop_during_a_task(waiting, payload, seconds=60)
+                self.assert_exits_when_killed(cluster, pusher_is_gone=False)
+                self.broker.delete_queue()
+
+    def test_a_death_is_seen_up_to_the_removal_of_the_worker(self):
+        self.patch_conf(EXIT_ON_ABNORMAL_DEATH=True)
+        # as if it always died right after the check of the stop procedure
+        with mock.patch.object(Sentinel, "exit_on_death_while_stopping"):
+            cluster = self.stop_during_a_task(0, seconds=60)
+        self.assert_exits_when_killed(cluster)
+
+    def test_a_death_of_the_monitor_with_results_to_save_ends_the_cluster(self):
+        self.patch_conf(EXIT_ON_ABNORMAL_DEATH=True)
+        self.track_saved_results(slow_task_name="slow-to-save", slow_seconds=60)
+        cluster = self.start_cluster()
+        self.run_task("math.floor", 1.5, task_name="slow-to-save")
+        self.assert_processed(f"{self.queue}:saved:slow-to-save")
+        monitor = self.find_stat(cluster).monitor
+        cluster.stop_event.set()
+        self.assertTrue(
+            wait_until(lambda: "waiting for the monitor" in self.logs(), 10)
+        )
+
+        os.kill(monitor, signal.SIGKILL)
+
+        self.assert_exits_in_time(cluster.sentinel, Conf.ABNORMAL_DEATH_EXIT_CODE)
+
+    def test_goes_on_while_the_monitor_saves_the_last_result(self):
+        self.track_saved_results(slow_task_name="slow-to-save", slow_seconds=3)
+        cluster = self.start_cluster()
+        self.run_task("math.floor", 1.5, task_name="slow-to-save")
+        self.assert_processed(f"{self.queue}:saved:slow-to-save")
+
+        cluster.stop_event.set()
+
+        self.assert_goes_on(cluster)
+
+    def test_qcluster_fails_when_the_file_can_not_be_written(self):
+        path = self.directory / "missing" / "heartbeat"
+        self.patch_conf(HEARTBEAT_FILE=str(path))
+        runner = multiprocessing.Process(target=run_qcluster_command)
+        runner.start()
+        self.pids.add(runner.pid)
+
+        self.assert_exits_in_time(runner, 1)
+        self.assertIn("could not start, its sentinel ended (exit code 1)", self.logs())
+
+    def test_works_with_qcluster(self):
+        self.leave_from_a_previous_run()
+        runner = self.start_qcluster_command()
+
+        self.assertAlmostEqual(self.path.stat().st_mtime, time.time(), delta=5)
+        self.assert_cluster_works()
+
+        os.kill(runner.pid, signal.SIGTERM)
+        self.assert_exits_in_time(runner, 0, 30)
+
+
+class StatValidityTests(TransactionTestCase):
+    def test_follows_the_guard_cycle(self):
+        sentinel = Sentinel(Event(), Event(), uuid.uuid4(), get_broker(), start=False)
+        for guard_cycle, validity in ((0.5, 11), (5, 20), (0.7, 12), (59, 128)):
+            with (
+                self.subTest(guard_cycle=guard_cycle),
+                mock.patch.object(Conf, "GUARD_CYCLE", guard_cycle),
+                mock.patch.object(type(sentinel.broker), "set_stat") as set_stat,
+            ):
+                Stat(sentinel).save()
+                self.assertEqual(set_stat.call_args.args[2], validity)

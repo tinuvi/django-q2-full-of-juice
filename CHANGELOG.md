@@ -8,13 +8,21 @@ and this project adheres to [Semantic Versioning](https://semver.org/spec/v2.0.0
 
 Projects coming from `0.4.0` keep their behaviour without changing any setting, except for what is marked as **Breaking** below.
 
+### Added
+- `heartbeat_file` setting, off by default: the path of a file whose modification date the sentinel updates in every guard cycle, also while the cluster stops. A liveness probe can read it with a shell, without loading Django. The file only shows up once the cluster is up, what a previous run left is removed at the start, and a path that can not be written makes `manage.py qcluster` exit with a non-zero code. See [Health checks](https://tinuvi.github.io/django-q2-full-of-juice/cluster/#health_checks).
+
 ### Changed
 - **Breaking:** a key of `q_options` that is not an option raises a `TypeError` with its name, in `async_task`, `async_iter`, `async_chain`, `schedule` and the `AsyncTask`, `Iter` and `Chain` classes. So does a `broker` in the `q_options` of `schedule`, which can not be stored: the schedule lost all of its keyword arguments. What is not a dictionary is refused with its type. An unknown key used to be ignored, so a typo in `timeout` went unnoticed; in `async_iter` it reached the function as an argument. `async_chain` checks every link before it queues the first one.
   - What is already stored is not refused: a schedule, or a chain that was in the queue during the upgrade, runs as before and logs a `WARNING` with the name of the key.
+- The status of a cluster in the cache is valid for 10 seconds plus two `guard_cycle`, 11 seconds by default, instead of always 3. With a `guard_cycle` of 3 seconds or more, or when starting a process held the sentinel for that long, a cluster that was alive could vanish from `Stat`, `qinfo` and `qmonitor`. One that is gone now takes longer to vanish.
 
 ### Fixed
 - `async_task` no longer removes `task_name` from the `q_options` dictionary of the caller. Using the same dictionary for a second task lost the name.
 - A chain goes on after a link that succeeded and is not saved, because of `save=False` or of a negative `save_limit`. It used to end there, without any error.
+- Importing the library no longer creates semaphores nor processes. It created a queue to find out whether its size is available, which also starts a `resource_tracker` process when the start method is not `fork`, as on Linux with Python 3.14. Short commands left that process behind. `Conf.QSIZE` is now found out when it is first read.
+- `croniter` is imported when a cron expression is first used and not with the library: some of its versions run a subprocess on import. `django_q.conf.croniter` still works.
+- With `exit_on_abnormal_death`, a process that dies while the stop procedure waits also ends the cluster with its exit code. Until now the cluster waited for good when the only worker died with tasks still to be handed over, and ended with `0` when the monitor died with results still to be saved.
+- The status of the cluster is also renewed while the stop procedure waits for room in a task queue that is full, which can take as long as a task.
 - A task queued with a `chain` and no `group` no longer ends the monitor with a `KeyError`. With `cached` and a `group`, and no `sync`, its result is no longer lost.
 - `async_iter` and `Iter` pass the keyword arguments of the function on when the options come in `q_options`. They were dropped. The `q_options` dictionary of the caller is no longer changed.
   - The options given as keywords next to `q_options` were dropped too, and now count, as in `async_task`. With `async_iter(f, args, q_options={"timeout": 9}, cached=60)` the result is now in the cache and not in the database, and with `sync=True` the tasks run inline. The same goes for the `cached`, `sync` and `broker` of `Iter`. An option given in both places is the one of `q_options`, and the keyword goes to the function, also as in `async_task`.
