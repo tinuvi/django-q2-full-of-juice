@@ -7,6 +7,9 @@ services:
     build: .
     volumes:
       - .:/app
+    depends_on:
+      postgres:
+        condition: service_healthy
 
   django-q:
     restart: always
@@ -14,3 +17,22 @@ services:
     build: .
     volumes:
       - .:/app
+    depends_on:
+      postgres:
+        condition: service_healthy
+
+  postgres:
+    image: postgres:18-alpine
+    environment:
+      POSTGRES_USER: django_q
+      POSTGRES_PASSWORD: django_q
+    volumes:
+      - postgres-data:/var/lib/postgresql
+    healthcheck:
+      test: ["CMD-SHELL", "pg_isready -h 127.0.0.1 -U django_q"]
+      interval: 1s
+      timeout: 3s
+      retries: 60
+
+volumes:
+  postgres-data:
