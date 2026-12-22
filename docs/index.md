@@ -68,6 +68,7 @@ Everything the library provides, at a glance. **How you get it** points at the A
 | Cron expressions | 🧩 | `schedule_type=Schedule.CRON, cron="0 22 * * 1-5"` (needs `croniter`) |
 | `ONCE` auto-cleanup & repeat countdown | ⚙️ | automatic once `repeats` reaches 0 |
 | Catch-up vs. skip missed runs | ⚙️ | `Q_CLUSTER={"catch_up": False}` |
+| One schedule per name, guaranteed by the database | ✅ | `arm_schedule(..., name="nightly", on_existing="keep")`, `has_pending_run("nightly")` |
 | Manage schedules via Admin or ORM | ✅ | `Schedule` is a regular Django model |
 
 ### Reliability & security

@@ -22,10 +22,11 @@ class Broker:
         self.connection = self.get_connection(self.list_key)
         self.cache = self.get_cache()
 
-    def enqueue(self, task):
+    def enqueue(self, task, schedule_name=None):
         """
         Puts a task onto the queue
         :type task: str
+        :param schedule_name: the name of the schedule that created it, if any
         :return: task id
         """
         pass

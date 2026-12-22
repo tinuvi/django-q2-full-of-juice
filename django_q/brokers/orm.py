@@ -55,10 +55,13 @@ class ORM(Broker):
     def fail(self, task_id):
         self.delete(task_id)
 
-    def enqueue(self, task):
+    def enqueue(self, task, schedule_name=None):
         # list_key might be null (e.g. in a test setup) but OrmQ.key has not-null constraint
         package = self.get_connection().create(
-            key=self.list_key or Conf.CLUSTER_NAME, payload=task, lock=timezone.now()
+            key=self.list_key or Conf.CLUSTER_NAME,
+            payload=task,
+            lock=timezone.now(),
+            schedule_name=schedule_name,
         )
         return package.pk
 

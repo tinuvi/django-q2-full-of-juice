@@ -319,7 +319,7 @@ Q_CLUSTER = {
 
 If you need better performance, consider a database other than the one of the main project.
 Set `orm` to the name of that database connection and make sure you run migrations on it using the `--database` option.
-Keep in mind that a task only joins the transaction of the code that queues it when both use the same database, see [transactional enqueue](brokers.md#transactional-enqueue). This goes for the scheduler too: if it fails right after it queued the task of a schedule, it queues it again in the next round.
+Keep in mind that a task only joins the transaction of the code that queues it when both use the same database, see [transactional enqueue](brokers.md#transactional-enqueue). This goes for the scheduler too: if it fails right after it queued the task of a schedule, it queues it again in the next round. [has_pending_run()](schedules.md#pending-runs) and the guarantee of [arm_schedule()](schedules.md#arming-a-schedule) need both in the same database.
 
 !!! warning "Settings of the removed brokers"
     This fork ships the ORM broker only. `redis`, `django_redis`, `iron_mq`, `sqs`, `mongo`, `mongo_db` and `broker_class` are no longer settings.
