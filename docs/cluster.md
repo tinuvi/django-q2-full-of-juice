@@ -168,6 +168,12 @@ or, in a `Dockerfile`, with a start period:
 HEALTHCHECK --start-period=2m CMD test -n "$(find /tmp/qcluster.heartbeat -mmin -1)"
 ```
 
+If the file outlives a restart of the container, as in an `emptyDir` volume, the one of the previous run is there until the cluster has loaded Django and removes it. Delete it before you start the cluster, so that no probe sees it:
+
+```bash
+rm -f /tmp/qcluster.heartbeat && exec python manage.py qcluster
+```
+
 !!! note
     Do not make the probe much stricter than a minute, and keep it well above [guard_cycle](configure.md#guard_cycle). The sentinel also runs the scheduler and replaces workers between two updates, which a slow database can hold for some seconds.
 

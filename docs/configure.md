@@ -175,7 +175,7 @@ Q_CLUSTER = {
 
 - The file only shows up once the cluster is up. What a previous run left is removed at the start.
 - The date keeps being updated while the cluster stops, for as long as the running tasks take to finish. The file is not removed at the end.
-- The cluster does not start when the file can not be written, and `python manage.py qcluster` exits with a non-zero code. The directory has to exist.
+- The cluster does not start when the file can not be written, and `python manage.py qcluster` exits with a non-zero code. The directory has to exist and to be writable, even when the file is already there. A file that is itself a mount does not work either.
 - It does not start either when the path holds anything other than an empty file. That is not a heartbeat, so it is never deleted.
 - When the file can not be written later on, the cluster goes on. An `ERROR` is logged once, until it can be written again.
 

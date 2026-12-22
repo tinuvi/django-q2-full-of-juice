@@ -657,6 +657,8 @@ class Sentinel:
         # Wait for it to stop
         while self.pusher.is_alive():
             sleep(0.1)
+            # it can not leave while it has tasks to hand over and no one takes them
+            self.exit_on_death_while_stopping()
             self.report()
         self.exit_on_death_while_stopping()
         # Put poison pills in the queue
@@ -670,6 +672,8 @@ class Sentinel:
             self.exit_on_death_while_stopping()
             for p in self.pool:
                 if not p.is_alive():
+                    # it can have died since the line above
+                    self.exit_on_abnormal_death("worker", p, p.exitcode != 0)
                     self.pool.remove(p)
             sleep(0.1)
             self.report()
@@ -687,6 +691,8 @@ class Sentinel:
             sleep(0.1)
             self.report()
             count += 1
+        # the loop also ends when the monitor dies with results still to save
+        self.exit_on_death_while_stopping()
         # Final status
         self.report()
 

@@ -275,7 +275,7 @@ class ClusterHeartbeatTests(HeartbeatDirectoryMixin, RealClusterTestCase):
     def stop_during_a_task(self, waiting_tasks, payload=None, seconds=3):
         """A cluster that was told to stop, with its only worker in a task."""
         cluster = self.start_cluster()
-        started = f"{self.queue}:started"
+        started = f"{self.queue}:{uuid.uuid4().hex}"
         task = "tests.tasks.report_pid_and_sleep"
         self.run_task(task, started, seconds)
         self.assertTrue(wait_until(lambda: cache.get(started), 10))
@@ -283,7 +283,8 @@ class ClusterHeartbeatTests(HeartbeatDirectoryMixin, RealClusterTestCase):
             self.run_task(task, f"{self.queue}:{number}", 0, payload)
         self.assertTrue(
             wait_until(
-                lambda: self.stat(cluster).task_q_size == waiting_tasks,
+                lambda: self.stat(cluster).task_q_size
+                == min(waiting_tasks, Conf.QUEUE_LIMIT),
                 10,
             ),
             "the pusher did not pick up the tasks",
@@ -296,15 +297,14 @@ class ClusterHeartbeatTests(HeartbeatDirectoryMixin, RealClusterTestCase):
         self.assertEqual(cluster.sentinel.exitcode, 0)
         self.assertLess(silence, 1.5)
 
-    def assert_exits_when_the_worker_is_killed(self, waiting_tasks, payload=None):
-        self.patch_conf(EXIT_ON_ABNORMAL_DEATH=True)
-        cluster = self.stop_during_a_task(waiting_tasks, payload, seconds=60)
+    def assert_exits_when_killed(self, cluster, pusher_is_gone=True):
+        """Kill the worker once the stop procedure is waiting, and not before."""
         stat = self.find_stat(cluster)
-        # The stop procedure looks for deaths once the pusher is gone and then starts
-        # to wait. Only what it does while it waits is of interest here.
-        self.assertTrue(wait_until(lambda: not is_running(stat.pusher), 10))
+        if pusher_is_gone:
+            self.assertTrue(wait_until(lambda: not is_running(stat.pusher), 10))
         time.sleep(1)
         self.assertTrue(cluster.sentinel.is_alive())
+        self.assertEqual(is_running(stat.pusher), not pusher_is_gone)
 
         os.kill(stat.workers[0], signal.SIGKILL)
 
@@ -319,8 +319,8 @@ class ClusterHeartbeatTests(HeartbeatDirectoryMixin, RealClusterTestCase):
         self.assert_goes_on(self.stop_during_a_task(waiting_tasks=1))
 
     def test_a_death_while_the_task_queue_is_full_ends_the_cluster(self):
-        self.patch_conf(QUEUE_LIMIT=1)
-        self.assert_exits_when_the_worker_is_killed(waiting_tasks=1)
+        self.patch_conf(QUEUE_LIMIT=1, EXIT_ON_ABNORMAL_DEATH=True)
+        self.assert_exits_when_killed(self.stop_during_a_task(1, seconds=60))
 
     def test_goes_on_while_the_pipe_of_the_task_queue_is_full(self):
         # there is room in the queue, but the task takes the 16 pages of its pipe
@@ -328,13 +328,47 @@ class ClusterHeartbeatTests(HeartbeatDirectoryMixin, RealClusterTestCase):
         self.assert_goes_on(self.stop_during_a_task(1, payload="x" * 62_500))
 
     def test_a_death_while_the_pipe_of_the_task_queue_is_full_ends_the_cluster(self):
-        self.patch_conf(QUEUE_LIMIT=10)
-        self.assert_exits_when_the_worker_is_killed(1, payload="x" * 62_500)
+        self.patch_conf(QUEUE_LIMIT=10, EXIT_ON_ABNORMAL_DEATH=True)
+        self.assert_exits_when_killed(
+            self.stop_during_a_task(1, payload="x" * 62_500, seconds=60)
+        )
 
     def test_goes_on_while_the_pusher_is_still_handing_over_tasks(self):
         # three times what the pipe takes: the pusher can not leave
         self.patch_conf(QUEUE_LIMIT=10)
         self.assert_goes_on(self.stop_during_a_task(1, payload="x" * 200_000))
+
+    def test_a_death_while_the_pusher_hands_over_tasks_ends_the_cluster(self):
+        # the pusher waits for room in the queue, or at its exit for room in the pipe
+        for limit, waiting, payload in ((1, 3, None), (10, 1, "x" * 200_000)):
+            with self.subTest(queue_limit=limit):
+                self.patch_conf(QUEUE_LIMIT=limit, EXIT_ON_ABNORMAL_DEATH=True)
+                cluster = self.stop_during_a_task(waiting, payload, seconds=60)
+                self.assert_exits_when_killed(cluster, pusher_is_gone=False)
+                self.broker.delete_queue()
+
+    def test_a_death_is_seen_up_to_the_removal_of_the_worker(self):
+        self.patch_conf(EXIT_ON_ABNORMAL_DEATH=True)
+        # as if it always died right after the check of the stop procedure
+        with mock.patch.object(Sentinel, "exit_on_death_while_stopping"):
+            cluster = self.stop_during_a_task(0, seconds=60)
+        self.assert_exits_when_killed(cluster)
+
+    def test_a_death_of_the_monitor_with_results_to_save_ends_the_cluster(self):
+        self.patch_conf(EXIT_ON_ABNORMAL_DEATH=True)
+        self.track_saved_results(slow_task_name="slow-to-save", slow_seconds=60)
+        cluster = self.start_cluster()
+        self.run_task("math.floor", 1.5, task_name="slow-to-save")
+        self.assert_processed(f"{self.queue}:saved:slow-to-save")
+        monitor = self.find_stat(cluster).monitor
+        cluster.stop_event.set()
+        self.assertTrue(
+            wait_until(lambda: "waiting for the monitor" in self.logs(), 10)
+        )
+
+        os.kill(monitor, signal.SIGKILL)
+
+        self.assert_exits_in_time(cluster.sentinel, Conf.ABNORMAL_DEATH_EXIT_CODE)
 
     def test_goes_on_while_the_monitor_saves_the_last_result(self):
         self.track_saved_results(slow_task_name="slow-to-save", slow_seconds=3)

@@ -7,6 +7,7 @@ and this project adheres to [Semantic Versioning](https://semver.org/spec/v2.0.0
 ## [0.5.0](https://github.com/tinuvi/django-q2-full-of-juice/tree/0.5.0) (unreleased)
 
 Projects coming from `0.4.0` keep their behaviour without changing any setting, except for what is marked as **Breaking** below.
+
 ### Added
 - `heartbeat_file` setting, off by default: the path of a file whose modification date the sentinel updates in every guard cycle, also while the cluster stops. A liveness probe can read it with a shell, without loading Django. The file only shows up once the cluster is up, what a previous run left is removed at the start, and a path that can not be written makes `manage.py qcluster` exit with a non-zero code. See [Health checks](https://tinuvi.github.io/django-q2-full-of-juice/cluster/#health_checks).
 
@@ -20,6 +21,7 @@ Projects coming from `0.4.0` keep their behaviour without changing any setting, 
 - A chain goes on after a link that succeeded and is not saved, because of `save=False` or of a negative `save_limit`. It used to end there, without any error.
 - Importing the library no longer creates semaphores nor processes. It created a queue to find out whether its size is available, which also starts a `resource_tracker` process when the start method is not `fork`, as on Linux with Python 3.14. Short commands left that process behind. `Conf.QSIZE` is now found out when it is first read.
 - `croniter` is imported when a cron expression is first used and not with the library: some of its versions run a subprocess on import. `django_q.conf.croniter` still works.
+- With `exit_on_abnormal_death`, a process that dies while the stop procedure waits also ends the cluster with its exit code. Until now the cluster waited for good when the only worker died with tasks still to be handed over, and ended with `0` when the monitor died with results still to be saved.
 - The status of the cluster is also renewed while the stop procedure waits for room in a task queue that is full, which can take as long as a task.
 - A task queued with a `chain` and no `group` no longer ends the monitor with a `KeyError`. With `cached` and a `group`, and no `sync`, its result is no longer lost.
 - `async_iter` and `Iter` pass the keyword arguments of the function on when the options come in `q_options`. They were dropped. The `q_options` dictionary of the caller is no longer changed.
