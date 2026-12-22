@@ -292,6 +292,7 @@ class Sentinel:
         self.monitor = None
         self.pusher = None
         self.heartbeat = Heartbeat(Conf.HEARTBEAT_FILE)
+        self.worker_was_killed = False
         if start:
             self.start()
 
@@ -509,6 +510,23 @@ class Sentinel:
             if not process.is_alive():
                 self.exit_on_abnormal_death(role, process, process.exitcode != 0)
 
+    def replace_workers(self) -> list:
+        """
+        During the stop too, a worker that leaves to recycle or after a timeout is
+        replaced: the tasks are ahead of the poison pills, and there is one pill for
+        each worker of the pool. Returns the ones that are gone for good.
+        """
+        gone = [process for process in self.pool if not process.is_alive()]
+        if any(process.exitcode < 0 for process in gone):
+            # killed, it may have left the queue locked: a new one would wait forever
+            self.worker_was_killed = True
+        if not self.worker_was_killed:
+            for process in gone:
+                # leaving with a pill is neither of the two, and looks like a death
+                if self.worker_exit_reason(process) != WORKER_DEATH:
+                    self.reincarnate(process)
+        return [process for process in gone if process in self.pool]
+
     def exit_on_abnormal_death(self, role, process, abnormal, recycling=False):
         """
         Ends the whole cluster with a non-zero exit code when `process` died
@@ -679,24 +697,25 @@ class Sentinel:
             sleep(0.1)
             # it can not leave while it has tasks to hand over and no one takes them
             self.exit_on_death_while_stopping()
+            self.replace_workers()
             self.report()
         self.exit_on_death_while_stopping()
         # Put poison pills in the queue
         for __ in range(len(self.pool)):
             self.put_while_reporting(self.task_queue, "STOP")
-        self.task_queue.close()
-        # wait for the task queue to empty
-        self.join_while_reporting(self.task_queue)
         # Wait for all the workers to exit
         while len(self.pool):
             self.exit_on_death_while_stopping()
-            for p in self.pool:
-                if not p.is_alive():
-                    # it can have died since the line above
-                    self.exit_on_abnormal_death("worker", p, p.exitcode != 0)
-                    self.pool.remove(p)
+            for p in self.replace_workers():
+                # it can have died since the line above
+                self.exit_on_abnormal_death("worker", p, p.exitcode != 0)
+                self.pool.remove(p)
             sleep(0.1)
             self.report()
+        # only now: a worker that is forked from here can not read a closed queue
+        self.task_queue.close()
+        # wait for the task queue to empty
+        self.join_while_reporting(self.task_queue)
         # Finally stop the monitor
         self.result_queue.put("STOP")
         self.result_queue.close()
@@ -726,6 +745,7 @@ class Sentinel:
                 return queue.put(item, timeout=0.1)
             except Full:
                 self.exit_on_death_while_stopping()
+                self.replace_workers()
                 self.report()
 
     def join_while_reporting(self, queue):
