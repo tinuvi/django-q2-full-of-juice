@@ -15,6 +15,7 @@ from django.utils import timezone
 
 from django_q import scheduler as scheduler_module
 from django_q.brokers import get_broker
+from django_q.brokers.orm import ORM
 from django_q.conf import Conf
 from django_q.models import OrmQ, Schedule
 from django_q.scheduler import due_schedules, scheduler
@@ -35,6 +36,18 @@ def recurse():
 
 def take_too_long():
     time.sleep(30)
+
+
+class OlderBroker(ORM):
+    """Written for 0.4.0, when `enqueue` had a single argument."""
+
+    def enqueue(self, task):
+        return super().enqueue(task)
+
+
+class CurrentBroker(ORM):
+    def enqueue(self, task, schedule_name=None):
+        return super().enqueue(task, schedule_name=schedule_name)
 
 
 def in_thread(target):
@@ -333,6 +346,32 @@ class BadRowTests(ScheduleRowsTestCase):
         (record,) = logs.records
         self.assertEqual(record.getMessage(), "Could not create task from schedule")
         self.assertIsNotNone(record.exc_info)
+
+
+class BrokerOfTheProjectTests(ScheduleRowsTestCase):
+    """`Cluster` and `scheduler` take a broker, which can be of a class of its own."""
+
+    def test_one_that_takes_the_name_of_the_schedule(self):
+        self.broker = CurrentBroker()
+        self.due("named")
+        self.due()
+
+        scheduler(broker=self.broker)
+
+        names = OrmQ.objects.order_by("pk").values_list("schedule_name", flat=True)
+        self.assertEqual(list(names), ["named", None])
+        self.assertEqual(due_schedules(), [])
+
+    def test_one_that_does_not_take_it_only_fails_with_a_name(self):
+        self.broker = OlderBroker()
+        named = self.due("named")
+        self.due()
+
+        (message,) = self.run_with_errors()
+
+        self.assertIn("schedule [named]: TypeError", message)
+        self.assertEqual(OrmQ.objects.count(), 1)
+        self.assertEqual(due_schedules(), [named.pk])
 
 
 class QueueInAnotherDatabaseTests(ScheduleRowsTestCase):
