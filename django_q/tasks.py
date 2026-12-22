@@ -477,8 +477,11 @@ def async_iter(func, args_iter, **kwargs):
     for key in OPTION_KEYS:
         if key in kwargs and key not in options:
             options[key] = kwargs.pop(key)
-    options.pop("hook", None)
-    options["broker"] = options.get("broker", get_broker())
+    for given in (options, kwargs):
+        given.pop("hook", None)
+    # in both places: a broker is never an argument of the function
+    spare_broker = kwargs.pop("broker", None)
+    options["broker"] = options.get("broker") or spare_broker or get_broker()
     options["group"] = iter_group
     options["iter_count"] = iter_count
     if options.get("cached", None):
@@ -564,10 +567,10 @@ class Iter:
         :return: the task id
         """
         options = {"cached": self.cached, "sync": self.sync, "broker": self.broker}
-        if self.kwargs.get("q_options"):
-            # together: next to q_options, a keyword can be one of the function
-            options = {"q_options": {**options, **self.kwargs["q_options"]}}
-        self.id = async_iter(self.func, self.args, **{**self.kwargs, **options})
+        # next to q_options, a keyword that is there too is one of the function
+        kwargs = {k: v for k, v in self.kwargs.items() if k not in options}
+        kwargs["q_options"] = {**options, **(kwargs.get("q_options") or {})}
+        self.id = async_iter(self.func, self.args, **kwargs)
         self.started = True
         return self.id
 
@@ -746,14 +749,14 @@ class AsyncTask:
         self._set_option("cached", value)
 
     def _set_option(self, key, value):
-        if "q_options" in self.kwargs:
+        if self.kwargs.get("q_options") is not None:
             self.kwargs["q_options"][key] = value
         else:
             self.kwargs[key] = value
         self.started = False
 
     def _get_option(self, key, default=None):
-        if "q_options" in self.kwargs:
+        if self.kwargs.get("q_options") is not None:
             return self.kwargs["q_options"].get(key, default)
         else:
             return self.kwargs.get(key, default)

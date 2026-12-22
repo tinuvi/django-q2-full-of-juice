@@ -1,5 +1,7 @@
 """The options of a task, and what to do with the ones that do not exist."""
 
+from collections.abc import Mapping
+
 from django_q.conf import logger
 
 # what goes from the options of a task into its package
@@ -20,7 +22,8 @@ OPTION_KEYS = (
 
 # what `q_options` accepts
 TASK_OPTIONS = frozenset((*OPTION_KEYS, "task_name"))
-SCHEDULE_OPTIONS = TASK_OPTIONS | {"broker_name"}
+# a broker can not be stored, only named
+SCHEDULE_OPTIONS = TASK_OPTIONS - {"broker"} | {"broker_name"}
 
 
 def refuse_unknown_options(q_options, known=TASK_OPTIONS):
@@ -30,7 +33,7 @@ def refuse_unknown_options(q_options, known=TASK_OPTIONS):
     Only `q_options` can be checked: next to it, a keyword that is not an option is
     an argument of the function.
     """
-    unknown = [key for key in q_options or () if key not in known]
+    unknown = _unknown(q_options, known)
     if unknown:
         raise TypeError(
             f"q_options got an unexpected key: {_names(unknown)}. "
@@ -38,18 +41,19 @@ def refuse_unknown_options(q_options, known=TASK_OPTIONS):
         )
 
 
-def drop_unknown_options(q_options, owner, known=TASK_OPTIONS):
+def drop_unknown_options(q_options, kind, label, known=TASK_OPTIONS):
     """
     Remove from `q_options` the keys that are not an option, with a warning.
 
     For what is already stored: refusing it would stop a schedule or a chain that
     has been running until now.
     """
-    unknown = [key for key in q_options or () if key not in known]
+    unknown = _unknown(q_options, known)
     if unknown:
         logger.warning(
-            "Ignored an unexpected key in the q_options of %s: %s",
-            owner,
+            "Ignored an unexpected key in the q_options of %s [%s]: %s",
+            kind,
+            label,
             _names(unknown),
         )
         for key in unknown:
@@ -60,6 +64,15 @@ def link_options(link):
     """The `q_options` of a link of a chain, as given to `async_chain`."""
     kwargs = link[2] if type(link) is tuple and len(link) > 2 else None
     return (kwargs or {}).get("q_options")
+
+
+def _unknown(q_options, known):
+    if q_options and not isinstance(q_options, Mapping):
+        # its content is not a list of keys, it can be anything
+        raise TypeError(
+            f"q_options has to be a dictionary, not {type(q_options).__name__}"
+        )
+    return [key for key in q_options or () if key not in known]
 
 
 def _names(keys):

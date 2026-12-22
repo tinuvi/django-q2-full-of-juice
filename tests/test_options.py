@@ -1,4 +1,5 @@
 from datetime import timedelta
+from multiprocessing import Event, Value
 from unittest.mock import patch
 
 from django.test import TransactionTestCase
@@ -7,7 +8,9 @@ from django.utils import timezone
 from django_q.brokers import get_broker
 from django_q.conf import Conf
 from django_q.models import OrmQ, Schedule, Success
-from django_q.monitor import save_cached, save_task
+from django_q.monitor import monitor, save_cached, save_task
+from django_q.pusher import pusher
+from django_q.queues import Queue
 from django_q.scheduler import scheduler
 from django_q.signals import post_enqueue, pre_enqueue
 from django_q.signing import SignedPackage
@@ -20,12 +23,31 @@ from django_q.tasks import (
     async_task,
     schedule,
 )
+from django_q.worker import worker
 
 CALLS = []
 
 
 def calls_recorder(name):
     CALLS.append(name)
+
+
+def fails_the_first_time(name):
+    CALLS.append(name)
+    if CALLS.count(name) == 1:
+        raise RuntimeError("try again")
+
+
+def run_the_queue():
+    """What is in the queue goes through a worker and the monitor, once."""
+    broker = get_broker()
+    task_queue, result_queue, stop = Queue(), Queue(), Event()
+    stop.set()
+    pusher(task_queue, stop, broker=broker)
+    task_queue.put("STOP")
+    worker(task_queue, result_queue, Value("f", -1))
+    result_queue.put("STOP")
+    monitor(result_queue, broker=broker)
 
 
 def queued():
@@ -62,6 +84,15 @@ class ChainOfUnsavedTasksTests(TransactionTestCase):
 
         self.assertEqual([task.result for task in Success.objects.all()], [2])
 
+    def test_a_cached_chain_given_to_async_task_does_not_need_sync(self):
+        async_task(
+            "math.floor", 1.5, chain=[("math.floor", (2.5,))], cached=30, group="a"
+        )
+        with self.assertNoLogs("django-q", "ERROR"):
+            run_the_queue()
+        (link,) = queued()
+        self.assertEqual((link["args"], link["cached"]), ((2.5,), 30))
+
     def test_the_chain_goes_on_when_no_success_is_saved(self):
         calls = []
         chain = Chain(sync=True)
@@ -76,6 +107,32 @@ class ChainOfUnsavedTasksTests(TransactionTestCase):
 
         self.assertEqual(calls, ["first", "second"])
         self.assertFalse(Success.objects.exists())
+
+    def test_a_retry_does_not_queue_the_next_link_again(self):
+        for label, options, limit in (
+            ("save=False", {"save": False}, Conf.SAVE_LIMIT),
+            ("save_limit", {}, -1),
+        ):
+            calls = []
+            with (
+                self.subTest(label),
+                patch.object(Conf, "SAVE_LIMIT", limit),
+                patch.object(Conf, "RETRY", -1),
+                patch(f"{__name__}.CALLS", calls),
+            ):
+                chain = Chain()
+                chain.append(fails_the_first_time, "first", **options)
+                chain.append(calls_recorder, "second")
+                chain.run()
+                run_the_queue()
+                # the failure already moved the chain
+                self.assertEqual(calls, ["first"])
+                self.assertEqual(queued()[-1]["args"], ("second",))
+                while OrmQ.objects.exists():
+                    self.assertLess(len(calls), 10)
+                    run_the_queue()
+
+                self.assertEqual(sorted(calls), ["first", "first", "second"])
 
 
 class IterOptionsTests(TransactionTestCase):
@@ -109,6 +166,47 @@ class IterOptionsTests(TransactionTestCase):
         (task,) = queued()
         self.assertEqual(task["timeout"], 9)
         self.assertEqual(task["kwargs"], {"timeout": "of the function"})
+
+    def test_a_hook_is_ignored_wherever_it_comes_from(self):
+        hook = "hooks.ignored"
+        for q_options in (None, {"timeout": 9}, {"timeout": 9, "hook": hook}):
+            with self.subTest(q_options):
+                OrmQ.objects.all().delete()
+                async_iter("math.floor", [1], q_options=q_options, hook=hook)
+                (task,) = queued()
+                self.assertNotIn("hook", task)
+                self.assertEqual(task["kwargs"], {})
+
+    def test_no_broker_is_the_default_one(self):
+        async_iter("math.floor", [1], broker=None)
+        async_iter("math.floor", [1], q_options={"timeout": 9}, broker=None)
+        async_iter("math.floor", [1], q_options={"broker": None})
+        self.assertEqual(len(queued()), 3)
+
+    def test_a_broker_in_both_places(self):
+        mine, other = get_broker("mine"), get_broker("other")
+        for given, key in ((None, "other"), (mine, "mine")):
+            with self.subTest(given):
+                OrmQ.objects.all().delete()
+                async_iter("math.floor", [1], q_options={"broker": given}, broker=other)
+                (task,) = queued()
+                self.assertEqual(task["kwargs"], {})
+                self.assertEqual(OrmQ.objects.get().key, key)
+
+    def test_the_options_of_iter_never_reach_the_function(self):
+        given = {"cached": 30, "sync": True, "broker": None, "factor": 3}
+        for q_options in ({}, {"q_options": {"timeout": 9}}):
+            with self.subTest(q_options):
+                OrmQ.objects.all().delete()
+                kwargs = {**given, **q_options}
+
+                Iter("math.pow", [1], kwargs=kwargs, cached=60, sync=False).run()
+
+                (task,) = queued()
+                self.assertEqual(task["kwargs"], {"factor": 3})
+                # those of the constructor win
+                self.assertEqual((task["iter_cached"], task["sync"]), (60, False))
+                self.assertEqual(kwargs, {**given, **q_options})
 
     def test_iter_keeps_its_own_options_next_to_q_options(self):
         kwargs = {"q_options": {"timeout": 9, "cached": 30}, "factor": 3}
@@ -211,6 +309,32 @@ class UnknownOptionsTests(TransactionTestCase):
         with self.assertRaisesMessage(TypeError, "'broker_name'"):
             async_task("math.floor", 1.5, q_options={"broker_name": "other"})
 
+    def test_a_schedule_can_not_store_a_broker(self):
+        with self.assertRaisesMessage(TypeError, "unexpected key: 'broker'"):
+            schedule("math.floor", 1.5, q_options={"broker": get_broker()})
+        self.assertFalse(Schedule.objects.exists())
+
+    def test_what_is_not_a_dictionary_is_refused_without_its_content(self):
+        for q_options in ([("timeout", "secret")], "secret", {"secret"}):
+            for call in (async_task, schedule):
+                with (
+                    self.subTest(q_options, call=call.__name__),
+                    self.assertRaises(TypeError) as raised,
+                ):
+                    call("math.floor", 1.5, q_options=q_options)
+                message = str(raised.exception)
+                self.assertIn(f"not {type(q_options).__name__}", message)
+                self.assertNotIn("secret", message)
+
+    def test_async_task_class_without_q_options(self):
+        task = AsyncTask("math.floor", 1.5, q_options=None, group="numbers", sync=True)
+        task.run()
+        self.assertEqual(task.group, "numbers")
+        self.assertEqual(task.result(), 1)
+        task.sync = False
+        task.run()
+        self.assertEqual(len(queued()), 1)
+
     def test_no_q_options_at_all(self):
         async_task("math.floor", 1.5, q_options=None)
         async_iter("math.floor", [1.5], q_options=None)
@@ -251,6 +375,15 @@ class StoredUnknownOptionsTests(TransactionTestCase):
                 )
             ],
         )
+
+    def test_a_schedule_with_a_broker_fires_and_warns(self):
+        self.due(name="nightly", kwargs="q_options={'broker': 'mine', 'timeout': 9}")
+
+        with self.assertLogs("django-q", "WARNING") as logs:
+            scheduler(broker=get_broker())
+
+        self.assertEqual(queued()[0]["timeout"], 9)
+        self.assertIn("schedule [nightly]: 'broker'", logs.output[0])
 
     def test_a_schedule_with_a_cluster_and_a_broker_name_fires(self):
         # broker_name is not an option of async_task and must not get there

@@ -70,7 +70,7 @@ def scheduler(broker: Broker = None):
                         args = (args,)
                 q_options = kwargs.get("q_options") or {}
                 drop_unknown_options(
-                    q_options, f"schedule [{s.name or s.id}]", SCHEDULE_OPTIONS
+                    q_options, "schedule", s.name or s.id, SCHEDULE_OPTIONS
                 )
                 # not an option of async_task, only a way to name the cluster
                 broker_name = q_options.pop("broker_name", None)
