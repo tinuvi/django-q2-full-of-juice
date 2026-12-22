@@ -157,7 +157,7 @@ The above `save_limit` for successful tasks can be fine tuned per task type usin
 <a id="guard_cycle"></a>
 ## guard_cycle
 
-Guard loop sleep in seconds, must be greater than 0 and less than 60.
+Guard loop sleep in seconds, must be greater than 0 and less than 60. The cluster only begins to stop at the end of a cycle, so with a long one a stop takes longer.
 
 The [status](monitor.md#status) of the cluster is renewed in every cycle and stays valid for 10 seconds plus two cycles.
 

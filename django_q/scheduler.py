@@ -39,25 +39,27 @@ WAIT = 1
 WAIT_IN_A_ROUND = 5
 
 
-def scheduler(broker: Broker = None):
+def scheduler(broker: Broker = None, go_on=None):
     """
     Creates a task from a schedule at the scheduled time and schedules next run
+    :param go_on: called before each schedule. When it returns False the round ends,
+    and the schedules that are left stay due.
     """
     if not broker:
         broker = get_broker()
     close_old_django_connections()
     try:
-        _run_due_schedules(broker)
+        _run_due_schedules(broker, go_on or (lambda: True))
     except Exception:
         logger.exception("Could not create task from schedule")
 
 
-def _run_due_schedules(broker: Broker):
+def _run_due_schedules(broker: Broker, go_on):
     locked = []
     patience = Patience(0)
     for pk in due_schedules():
         try:
-            if not _run_schedule(pk, broker, patience):
+            if not go_on() or not _run_schedule(pk, broker, patience):
                 return
         except LockedByAnother:
             # after the others, so that they do not wait for it too
@@ -68,7 +70,7 @@ def _run_due_schedules(broker: Broker):
     patience = Patience(WAIT_IN_A_ROUND)
     for pk in locked:
         try:
-            if not _run_schedule(pk, broker, patience):
+            if not go_on() or not _run_schedule(pk, broker, patience):
                 return
         except LockedByAnother:
             # not a failure: it is still due, and there is another round soon

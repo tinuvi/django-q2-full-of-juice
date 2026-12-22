@@ -54,6 +54,13 @@ WORKER_DEATH = "death"
 # after the sentinel was terminated by a signal
 STOP_REQUEST_GRACE = 0.5
 
+# Seconds between two rounds of the scheduler
+SCHEDULER_INTERVAL = 30
+
+# What the guard leaves in the timer of a worker whose time is up. Not 0, nor less: that
+# is for the worker to write, and tells how it left
+TIME_IS_UP = 2**-10
+
 # Seconds the guard waits for a worker's timer lock before moving on
 TIMER_LOCK_ACQUIRE_TIMEOUT = 0.1
 
@@ -292,6 +299,7 @@ class Sentinel:
         self.monitor = None
         self.pusher = None
         self.heartbeat = Heartbeat(Conf.HEARTBEAT_FILE)
+        self.guarded_at = None
         self.worker_was_killed = False
         if start:
             self.start()
@@ -517,7 +525,8 @@ class Sentinel:
         each worker of the pool. Returns the ones that are gone for good.
         """
         gone = [process for process in self.pool if not process.is_alive()]
-        if any(process.exitcode < 0 for process in gone):
+        # one that could not be started has no exit code
+        if any((process.exitcode or 0) < 0 for process in gone):
             # killed, it may have left the queue locked: a new one would wait forever
             self.worker_was_killed = True
         if not self.worker_was_killed:
@@ -591,6 +600,28 @@ class Sentinel:
         """Tells that the sentinel is alive, and what the cluster is doing."""
         self.heartbeat.beat()
         Stat(self).save()
+        self.guarded_at = monotonic()
+
+    def go_on_with_the_round(self) -> bool:
+        """
+        Between two schedules of a round of the scheduler. With thousands of them due
+        a round takes minutes, and the guard loop waits for it: do its work here.
+        """
+        if monotonic() - self.guarded_at >= Conf.GUARD_CYCLE:
+            self.check_processes()
+            self.report()
+        return not self.stop_event.is_set()
+
+    def check_processes(self):
+        """Replaces the processes that are gone, and the workers that timed out."""
+        for p in list(self.pool):
+            self.check_worker(p, Conf.GUARD_CYCLE)
+        if not self.monitor.is_alive():
+            self.reincarnate(self.monitor)
+        if not self.pusher.is_alive():
+            self.reincarnate(self.pusher)
+        # each check counts a whole cycle down from the time that a task has left
+        self.guarded_at = monotonic()
 
     def guard(self):
         logger.info(
@@ -613,24 +644,18 @@ class Sentinel:
         counter = 0
         cycle = Conf.GUARD_CYCLE  # guard loop sleep in seconds
         # Guard loop. Runs at least once
-        while not self.stop_event.is_set() or not counter:
-            # Check Workers
-            for p in list(self.pool):
-                self.check_worker(p, cycle)
-            # Check Monitor
-            if not self.monitor.is_alive():
-                self.reincarnate(self.monitor)
-            # Check Pusher
-            if not self.pusher.is_alive():
-                self.reincarnate(self.pusher)
+        while True:
+            self.check_processes()
             # Call scheduler once a minute (or so)
             counter += cycle
-            if counter >= 30 and Conf.SCHEDULER:
+            if counter >= SCHEDULER_INTERVAL and Conf.SCHEDULER:
                 counter = 0
-                scheduler(broker=self.broker)
+                scheduler(broker=self.broker, go_on=self.go_on_with_the_round)
             # Save current status
             self.report()
             sleep(cycle)
+            if self.stop_event.is_set():
+                break
         self.stop()
 
     def check_worker(self, process, cycle):
@@ -649,11 +674,11 @@ class Sentinel:
             return
         try:
             process.handover_seen = None
-            if process.timer.value == 0:
+            if 0 <= process.timer.value <= TIME_IS_UP:
                 self.reincarnate(process)
             # Decrement timer if work is being done
             elif process.timer.value > 0:
-                process.timer.value -= cycle
+                process.timer.value = max(TIME_IS_UP, process.timer.value - cycle)
         finally:
             lock.release()
 

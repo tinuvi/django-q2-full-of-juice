@@ -6,7 +6,7 @@ import threading
 import time
 import uuid
 from datetime import timedelta
-from unittest.mock import patch
+from unittest.mock import Mock, patch
 
 from django import db
 from django.db import connection, connections, transaction
@@ -394,6 +394,45 @@ class QueueInAnotherDatabaseTests(ScheduleRowsTestCase):
         ]
         self.assertEqual(tasks, ["hourly", "once"])
         self.assertGreater(Schedule.objects.get().next_run, timezone.now())
+
+
+class EndOfTheRoundTests(ScheduleRowsTestCase):
+    def test_the_ones_that_are_left_stay_due(self):
+        self.due("first")
+        left = [self.due("second").pk, self.due("third").pk]
+        go_on = Mock(side_effect=[True, False])
+
+        scheduler(broker=self.broker, go_on=go_on)
+
+        self.assertEqual(self.queued(), ["first"])
+        self.assertEqual(due_schedules(), left)
+        self.assertEqual(go_on.call_count, 2)
+
+    def test_it_does_not_wait_for_the_locked_ones(self):
+        locked = [self.due("a").pk, self.due("b").pk]
+        is_locked, release = threading.Event(), threading.Event()
+
+        def hold():
+            with transaction.atomic():
+                list(Schedule.objects.select_for_update())
+                is_locked.set()
+                release.wait(30)
+
+        holder = in_thread(hold)
+        self.addCleanup(holder.join, 30)
+        self.addCleanup(release.set)
+        self.assertTrue(is_locked.wait(30))
+        # both were found locked, and now it would wait for the first of them
+        go_on = Mock(side_effect=[True, True, False])
+
+        with (
+            patch.object(scheduler_module, "lock_within") as lock_within,
+            self.assertNoLogs("django-q", "WARNING"),
+        ):
+            scheduler(broker=self.broker, go_on=go_on)
+
+        lock_within.assert_not_called()
+        self.assertEqual(due_schedules(), locked)
 
 
 class DueSchedulesTests(ScheduleRowsTestCase):

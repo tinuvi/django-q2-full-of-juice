@@ -104,7 +104,7 @@ Twice a minute the scheduler checks for any scheduled tasks that should be start
 
 When a stop signal is received, the sentinel exits the guard loop and instructs the pusher to stop pushing.
 Once this is confirmed, the sentinel pushes poison pills onto the task queue and will wait for all the workers to exit.
-This ensures that the task queue is emptied before the workers exit. A worker that [recycles](configure.md#recycle) or leaves after a [timeout](configure.md#timeout) before that is replaced, as at any other time, so that the tasks that are left still run.
+This ensures that the task queue is emptied before the workers exit. A worker that [recycles](configure.md#recycle) or leaves after a [timeout](configure.md#timeout) before that is replaced, so that the tasks that are left still run, unless another worker was killed during the stop.
 Afterwards the sentinel waits for the monitor to empty the result queue and the stop procedure is complete.
 
 - Send stop event to pusher
