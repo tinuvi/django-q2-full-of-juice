@@ -479,7 +479,9 @@ def async_iter(func, args_iter, **kwargs):
             options[key] = kwargs.pop(key)
     for given in (options, kwargs):
         given.pop("hook", None)
-    options["broker"] = options.get("broker") or get_broker()
+    # in both places: a broker is never an argument of the function
+    spare_broker = kwargs.pop("broker", None)
+    options["broker"] = options.get("broker") or spare_broker or get_broker()
     options["group"] = iter_group
     options["iter_count"] = iter_count
     if options.get("cached", None):

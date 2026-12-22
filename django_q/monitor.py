@@ -95,7 +95,7 @@ def save_task(task, broker: Broker):
     unsaved = task["success"] and not task.get("save", Conf.SAVE_LIMIT >= 0)
     # Enqueues next in a chain, whether or not this one is saved. A failure does it
     # too, so a retry that is not saved has nothing to add: the next link is not
-    # queued a second time.
+    # queued a second time. It is known to be a retry while the failure is stored.
     if task.get("chain", None) and not (unsaved and task.get("attempt", 1) > 1):
         drop_unknown_chain_options(task)
         # Give observers a chance to set up cross-process state (e.g. restoring

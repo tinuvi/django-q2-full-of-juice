@@ -124,11 +124,14 @@ class ChainOfUnsavedTasksTests(TransactionTestCase):
                 chain.append(fails_the_first_time, "first", **options)
                 chain.append(calls_recorder, "second")
                 chain.run()
+                run_the_queue()
+                # the failure already moved the chain
+                self.assertEqual(calls, ["first"])
+                self.assertEqual(queued()[-1]["args"], ("second",))
                 while OrmQ.objects.exists():
                     self.assertLess(len(calls), 10)
                     run_the_queue()
 
-                # the failure already moved the chain
                 self.assertEqual(sorted(calls), ["first", "first", "second"])
 
 
@@ -179,6 +182,16 @@ class IterOptionsTests(TransactionTestCase):
         async_iter("math.floor", [1], q_options={"timeout": 9}, broker=None)
         async_iter("math.floor", [1], q_options={"broker": None})
         self.assertEqual(len(queued()), 3)
+
+    def test_a_broker_in_both_places(self):
+        mine, other = get_broker("mine"), get_broker("other")
+        for given, key in ((None, "other"), (mine, "mine")):
+            with self.subTest(given):
+                OrmQ.objects.all().delete()
+                async_iter("math.floor", [1], q_options={"broker": given}, broker=other)
+                (task,) = queued()
+                self.assertEqual(task["kwargs"], {})
+                self.assertEqual(OrmQ.objects.get().key, key)
 
     def test_the_options_of_iter_never_reach_the_function(self):
         given = {"cached": 30, "sync": True, "broker": None, "factor": 3}
@@ -362,6 +375,15 @@ class StoredUnknownOptionsTests(TransactionTestCase):
                 )
             ],
         )
+
+    def test_a_schedule_with_a_broker_fires_and_warns(self):
+        self.due(name="nightly", kwargs="q_options={'broker': 'mine', 'timeout': 9}")
+
+        with self.assertLogs("django-q", "WARNING") as logs:
+            scheduler(broker=get_broker())
+
+        self.assertEqual(queued()[0]["timeout"], 9)
+        self.assertIn("schedule [nightly]: 'broker'", logs.output[0])
 
     def test_a_schedule_with_a_cluster_and_a_broker_name_fires(self):
         # broker_name is not an option of async_task and must not get there
