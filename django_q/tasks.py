@@ -42,7 +42,7 @@ def async_task(func, *args, **kwargs):
     task = {
         "id": tag[1],
         "name": keywords.pop("task_name", None)
-        or q_options.pop("task_name", None)
+        or q_options.get("task_name")
         or tag[0],
         "func": func,
         "args": args,
