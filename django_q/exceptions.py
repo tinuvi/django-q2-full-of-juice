@@ -5,3 +5,11 @@ class TimeoutException(SystemExit):
     """
 
     pass
+
+
+class ScheduleArgumentsError(ValueError):
+    """
+    The arguments of a schedule can not be stored, or can not be read back.
+    The message has the position and the type of the problem, never the value, which
+    can be personal data.
+    """

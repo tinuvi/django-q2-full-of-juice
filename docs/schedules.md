@@ -103,6 +103,30 @@ Check out the [shell](examples.md#shell) examples if you want to schedule regula
 !!! note
     Schedules needs the optional [Croniter](install.md#croniter_package) package installed to parse cron expressions.
 
+## Arguments
+
+A schedule stores its arguments as text, in the syntax of Python literals: strings, bytes, numbers, tuples, lists, dicts, sets, booleans and `None`. Anything else would not be the same once read back, so `schedule()` raises `django_q.exceptions.ScheduleArgumentsError`, a `ValueError`, for a `UUID`, a `Decimal`, a `datetime`, an enum or a model instance. Pass a string or a primary key instead:
+
+```python
+schedule('orders.tasks.remind', str(order.uuid), schedule_type=Schedule.DAILY)
+```
+
+The message says where the argument is and its type, e.g. `args[0] is a uuid.UUID`, and never its value.
+
+A schedule created through the admin or the model is not checked until it runs. To read the arguments of a stored schedule, use [`schedule_arguments()`](#schedule_arguments).
+
+## Errors
+
+Each schedule runs in a transaction of its own. When one of them can not run, because its arguments can not be read or because of any other error, only that one is skipped: the others of the same round are queued and saved. The one that failed stays due, so the scheduler tries it again every round and logs an `ERROR` each time, until it is fixed or deleted:
+
+```
+Could not create task from schedule [nightly report]: args can not be read: not Python literals
+```
+
+The record has the name of the schedule, or its id, with the type of the error and where it was raised. It has neither the message of the exception nor its traceback, as both can show the arguments.
+
+A schedule that another transaction has locked is left for the next round, about 30 seconds later.
+
 ## Reference
 
 <a id="schedule"></a>
@@ -136,6 +160,23 @@ Creates a schedule
     q_options does not accept the 'broker' key with a broker instance but accepts a 'broker_name' key instead. This can be used to specify the broker connection name to assign the task. If a broker with the specified name does not exist or is not running at the moment of placing the task in queue it fallbacks to the random broker/queue that handled the schedule.
 
     `schedule()` raises a `TypeError` for any other key that is not an [option](tasks.md#q_options). A schedule that is already stored with one, or that was created through the admin or the model, still runs: the key is ignored and every run logs a `WARNING` with its name.
+
+Raises a [`ScheduleArgumentsError`](#arguments) when an argument can not be stored.
+
+<a id="schedule_arguments"></a>
+### schedule_arguments()
+
+```python
+schedule_arguments(schedule)
+```
+
+Reads the arguments of a schedule the way the scheduler does.
+
+| Parameter | Type | Description |
+|---|---|---|
+| `schedule` | Schedule | the schedule object |
+
+**Returns:** a tuple with the arguments (`tuple`) and the keyword arguments (`dict`). If the schedule has `q_options`, they are one of the keyword arguments. Raises a [`ScheduleArgumentsError`](#arguments) when they can not be read.
 
 <a id="schedule-model"></a>
 ### Schedule

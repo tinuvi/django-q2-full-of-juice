@@ -1,0 +1,278 @@
+"""Each schedule of a round stands on its own, and so do two schedulers at once."""
+
+import threading
+from datetime import timedelta
+from unittest.mock import patch
+
+from django.db import connection, connections, transaction
+from django.test import TransactionTestCase
+from django.utils import timezone
+
+from django_q import scheduler as scheduler_module
+from django_q.brokers import get_broker
+from django_q.models import OrmQ, Schedule
+from django_q.scheduler import due_schedules, scheduler
+from django_q.signals import pre_enqueue
+from django_q.signing import SignedPackage
+
+PERSONAL = "maria@example.com"
+
+
+def in_thread(target):
+    """Run it with a database connection of its own."""
+
+    def run():
+        try:
+            target()
+        finally:
+            connections.close_all()
+
+    thread = threading.Thread(target=run, daemon=True)
+    thread.start()
+    return thread
+
+
+class ScheduleRowsTestCase(TransactionTestCase):
+    def setUp(self):
+        self.broker = get_broker()
+        self.overdue = timezone.now() - timedelta(hours=1)
+
+    def due(self, name=None, **fields):
+        # one after the other, so that the order of the round is known
+        self.overdue += timedelta(seconds=1)
+        fields.setdefault("next_run", self.overdue)
+        fields.setdefault("args", "1.5")
+        return Schedule.objects.create(name=name, func="math.floor", **fields)
+
+    def queued(self):
+        tasks = [SignedPackage.loads(q.payload) for q in OrmQ.objects.order_by("pk")]
+        return [task["group"] for task in tasks]
+
+    def on_enqueue_of(self, name, action):
+        def receiver(sender, task, **kwargs):
+            if task["group"] == name:
+                action()
+
+        pre_enqueue.connect(receiver)
+        self.addCleanup(pre_enqueue.disconnect, receiver)
+
+    def run_with_errors(self):
+        """Run a round and return what it logged as ERROR."""
+        with self.assertLogs("django-q", "ERROR") as logs:
+            scheduler(broker=self.broker)
+        for record in logs.records:
+            self.assertEqual(record.levelname, "ERROR")
+            self.assertTrue(
+                record.getMessage().startswith("Could not create task from schedule")
+            )
+            # neither in the text nor in what an error tracker takes from the record
+            self.assertNotIn(PERSONAL, record.getMessage())
+            self.assertIsNone(record.exc_info)
+        return [record.getMessage() for record in logs.records]
+
+
+class BadRowTests(ScheduleRowsTestCase):
+    def test_the_others_run_and_the_bad_one_stays_due(self):
+        self.due("first", schedule_type=Schedule.HOURLY)
+        bad = self.due("bad", args=f"'{PERSONAL}', <User: 1>")
+        self.due("last")
+
+        for _ in range(2):
+            (message,) = self.run_with_errors()
+            self.assertEqual(
+                message,
+                "Could not create task from schedule [bad]: "
+                "args can not be read: not Python literals",
+            )
+
+        self.assertEqual(self.queued(), ["first", "last"])
+        self.assertGreater(Schedule.objects.get(name="first").next_run, timezone.now())
+        self.assertFalse(Schedule.objects.filter(name="last").exists())
+        self.assertEqual(due_schedules(), [bad.pk])
+
+    def test_unreadable_kwargs_are_an_error_and_not_no_kwargs(self):
+        bad = self.due(kwargs=f"{{'email': '{PERSONAL}', 'user': <User: 1>}}")
+
+        (message,) = self.run_with_errors()
+
+        # without a name, its id
+        self.assertEqual(
+            message,
+            f"Could not create task from schedule [{bad.pk}]: "
+            "kwargs can not be read: not Python literals",
+        )
+        self.assertEqual(self.queued(), [])
+
+    def test_a_database_error_is_only_of_its_row(self):
+        def fail():
+            with connection.cursor() as cursor:
+                cursor.execute("SELECT %s::int", [PERSONAL])
+
+        self.due("first")
+        self.due("bad", args=repr(PERSONAL))
+        self.due("last")
+        self.on_enqueue_of("bad", fail)
+
+        (message,) = self.run_with_errors()
+
+        first_line, *frames = message.splitlines()
+        self.assertEqual(
+            first_line,
+            "Could not create task from schedule [bad]: django.db.utils.DataError, "
+            "caused by psycopg.errors.InvalidTextRepresentation",
+        )
+        self.assertIn("in fail", "\n".join(frames))
+        self.assertEqual(self.queued(), ["first", "last"])
+        self.assertEqual(Schedule.objects.get().name, "bad")
+
+    def test_a_task_is_not_queued_when_its_schedule_can_not_be_saved(self):
+        self.due("bad", schedule_type=Schedule.HOURLY)
+        self.due("last")
+        save = Schedule.save
+
+        def fail(schedule, *args, **kwargs):
+            save(schedule, *args, **kwargs)
+            raise RuntimeError(PERSONAL)
+
+        with patch.object(Schedule, "save", fail):
+            (message,) = self.run_with_errors()
+
+        self.assertIn("schedule [bad]: RuntimeError\n", message)
+        self.assertEqual(self.queued(), ["last"])
+        self.assertLess(Schedule.objects.get(name="bad").next_run, timezone.now())
+
+    def test_a_lost_connection_ends_the_round(self):
+        def lose_connection():
+            with connection.cursor() as cursor:
+                cursor.execute("SELECT pg_terminate_backend(pg_backend_pid())")
+
+        self.due("first")
+        self.due("second")
+        self.due("last")
+        self.on_enqueue_of("second", lose_connection)
+
+        (message,) = self.run_with_errors()
+
+        self.assertIn("schedule [second]: django.db.utils.OperationalError", message)
+        self.assertEqual(self.queued(), ["first"])
+        # and only the round
+        self.doCleanups()
+        with self.assertNoLogs("django-q", "ERROR"):
+            scheduler(broker=self.broker)
+        self.assertEqual(self.queued(), ["first", "second", "last"])
+
+    def test_no_connection_ends_the_round_with_one_error(self):
+        found = [self.due("first").pk, self.due("last").pk]
+        connection.close()
+
+        with (
+            patch.object(scheduler_module, "due_schedules", return_value=found),
+            patch.dict(connection.settings_dict, {"HOST": "127.0.0.1", "PORT": 1}),
+        ):
+            (message,) = self.run_with_errors()
+
+        self.assertIn(
+            f"schedule [{found[0]}]: django.db.utils.OperationalError", message
+        )
+
+    def test_a_failed_search_is_logged_as_before(self):
+        with (
+            patch.object(scheduler_module, "due_schedules", side_effect=RuntimeError),
+            self.assertLogs("django-q", "ERROR") as logs,
+        ):
+            scheduler(broker=self.broker)
+
+        (record,) = logs.records
+        self.assertEqual(record.getMessage(), "Could not create task from schedule")
+        self.assertIsNotNone(record.exc_info)
+
+
+class DueSchedulesTests(ScheduleRowsTestCase):
+    def test_only_searches(self):
+        second = self.due("second")
+        first = self.due("first", next_run=self.overdue - timedelta(hours=1))
+        self.due("ended", repeats=0)
+        self.due("future", next_run=timezone.now() + timedelta(hours=1))
+        self.due("elsewhere", cluster="another")
+
+        with self.assertNumQueries(1):
+            self.assertEqual(due_schedules(), [first.pk, second.pk])
+
+        self.assertEqual(self.queued(), [])
+
+    def test_a_round_with_nothing_due_is_one_query(self):
+        with self.assertNumQueries(1):
+            scheduler(broker=self.broker)
+
+    def test_a_schedule_that_changed_after_the_search_does_not_run(self):
+        changed = [
+            self.due("ended", repeats=0),
+            self.due("moved", next_run=timezone.now() + timedelta(hours=1)),
+            self.due("elsewhere", cluster="another"),
+            self.due("deleted"),
+        ]
+        found = [schedule.pk for schedule in changed]
+        changed[-1].delete()
+
+        with (
+            patch.object(scheduler_module, "due_schedules", return_value=found),
+            self.assertNoLogs("django-q", "ERROR"),
+        ):
+            scheduler(broker=self.broker)
+
+        self.assertEqual(self.queued(), [])
+
+
+class ConcurrentSchedulersTests(ScheduleRowsTestCase):
+    def test_two_schedulers_run_each_schedule_once(self):
+        for number in range(20):
+            self.due(f"hourly {number}", schedule_type=Schedule.HOURLY)
+            self.due(f"once {number}")
+        # both have found the same rows before any of them runs one
+        both_searched = threading.Barrier(2, timeout=30)
+
+        def search():
+            found = due_schedules()
+            both_searched.wait()
+            self.assertEqual(len(found), 40)
+            return found
+
+        with (
+            patch.object(scheduler_module, "due_schedules", search),
+            self.assertNoLogs("django-q", "ERROR"),
+        ):
+            threads = [in_thread(lambda: scheduler(get_broker())) for _ in range(2)]
+            for thread in threads:
+                thread.join(60)
+                self.assertFalse(thread.is_alive())
+
+        names = self.queued()
+        self.assertEqual(len(names), 40)
+        self.assertEqual(len(set(names)), 40)
+        self.assertEqual(due_schedules(), [])
+
+    def test_a_locked_schedule_waits_for_the_next_round_and_holds_nothing(self):
+        locked = self.due("locked")
+        self.due("free")
+        is_locked, release = threading.Event(), threading.Event()
+
+        def hold():
+            with transaction.atomic():
+                Schedule.objects.select_for_update().get(pk=locked.pk)
+                is_locked.set()
+                release.wait(30)
+
+        holder = in_thread(hold)
+        self.assertTrue(is_locked.wait(30))
+        try:
+            with self.assertNoLogs("django-q", "ERROR"):
+                scheduler(broker=self.broker)
+            # the transaction that has the lock is still open
+            self.assertTrue(holder.is_alive())
+            self.assertEqual(self.queued(), ["free"])
+        finally:
+            release.set()
+            holder.join(30)
+
+        scheduler(broker=self.broker)
+        self.assertEqual(self.queued(), ["free", "locked"])
