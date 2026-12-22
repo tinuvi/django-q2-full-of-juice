@@ -9,13 +9,16 @@ and this project adheres to [Semantic Versioning](https://semver.org/spec/v2.0.0
 Projects coming from `0.4.0` keep their behaviour without changing any setting, except for what is marked as **Breaking** below.
 
 ### Changed
-- **Breaking:** a key of `q_options` that is not an option raises a `TypeError` with its name, in `async_task`, `async_iter`, `async_chain`, `schedule` and the `AsyncTask`, `Iter` and `Chain` classes. It used to be ignored, so a typo in `timeout` went unnoticed; in `async_iter` it reached the function as an argument. `async_chain` checks every link before it queues the first one.
+- **Breaking:** a key of `q_options` that is not an option raises a `TypeError` with its name, in `async_task`, `async_iter`, `async_chain`, `schedule` and the `AsyncTask`, `Iter` and `Chain` classes. So does a `broker` in the `q_options` of `schedule`, which can not be stored: the schedule lost all of its keyword arguments. An unknown key used to be ignored, so a typo in `timeout` went unnoticed; in `async_iter` it reached the function as an argument. `async_chain` checks every link before it queues the first one.
   - What is already stored is not refused: a schedule, or a chain that was in the queue during the upgrade, runs as before and logs a `WARNING` with the name of the key.
 
 ### Fixed
 - `async_task` no longer removes `task_name` from the `q_options` dictionary of the caller. Using the same dictionary for a second task lost the name.
 - A chain goes on after a link that succeeded and is not saved, because of `save=False` or of a negative `save_limit`. It used to end there, without any error.
-- `async_iter` and `Iter` pass the keyword arguments of the function on when the options come in `q_options`. They were dropped, and so were the `cached`, `sync` and `broker` of `Iter`. The `q_options` dictionary of the caller is no longer changed.
+- A task queued with a `chain` and no `group` no longer ends the monitor with a `KeyError`.
+- `async_iter` and `Iter` pass the keyword arguments of the function on when the options come in `q_options`. They were dropped. The `q_options` dictionary of the caller is no longer changed.
+  - The options given as keywords next to `q_options` were dropped too, and now count, as in `async_task`. With `async_iter(f, args, q_options={"timeout": 9}, cached=60)` the result is now in the cache and not in the database, and with `sync=True` the tasks run inline. The same goes for the `cached`, `sync` and `broker` of `Iter`.
+  - `broker=None` stands for the default broker instead of raising an `AttributeError`.
 
 ## [0.4.0](https://github.com/tinuvi/django-q2-full-of-juice/tree/0.4.0) (2026-12-18)
 

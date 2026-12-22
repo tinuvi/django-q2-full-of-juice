@@ -38,6 +38,8 @@ print(chain.result())
 [-1.0, 1]
 ```
 
+A link that succeeds and is not saved, because of [`save=False`](tasks.md#async_task) or of a negative [`save_limit`](configure.md#save_limit), leaves no result. `result()` and `fetch()` wait for one result per link, so give them a `wait` in such a chain.
+
 ## Reference
 
 <a id="async_chain"></a>
