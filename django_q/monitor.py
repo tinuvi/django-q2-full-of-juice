@@ -82,7 +82,7 @@ def drop_unknown_chain_options(task):
     ends the monitor.
     """
     for link in task["chain"]:
-        drop_unknown_options(link_options(link), f"chain [{task.get('group')}]")
+        drop_unknown_options(link_options(link), "chain", task.get("group"))
 
 
 def save_task(task, broker: Broker):
@@ -91,8 +91,12 @@ def save_task(task, broker: Broker):
     :param task: the task package
     :type broker: brokers.Broker
     """
-    # enqueues next in a chain, whether or not this one is saved
-    if task.get("chain", None):
+    # SAVE LIMIT < 0 : Don't save success
+    unsaved = task["success"] and not task.get("save", Conf.SAVE_LIMIT >= 0)
+    # Enqueues next in a chain, whether or not this one is saved. A failure does it
+    # too, so a retry that is not saved has nothing to add: the next link is not
+    # queued a second time.
+    if task.get("chain", None) and not (unsaved and task.get("attempt", 1) > 1):
         drop_unknown_chain_options(task)
         # Give observers a chance to set up cross-process state (e.g. restoring
         # OpenTelemetry trace context from task["otel_carrier"]) before
@@ -110,8 +114,7 @@ def save_task(task, broker: Broker):
             )
         finally:
             post_chain_progress.send(sender="django_q", task=task)
-    # SAVE LIMIT < 0 : Don't save success
-    if not task.get("save", Conf.SAVE_LIMIT >= 0) and task["success"]:
+    if unsaved:
         return
     # SAVE LIMIT > 0: Prune database, SAVE_LIMIT 0: No pruning
     if not task.get("sync", False):
