@@ -61,6 +61,8 @@ async_task('math.modf', 2.5, q_options=opts)
 
 Please note that this will override any other option keywords.
 
+A key of `q_options` that is not an option raises a `TypeError` with its name, so a typo such as `timout` can not go unnoticed. The same goes for `async_iter`, `schedule` and every link of an `async_chain`. Outside of `q_options` there is no such check: a keyword that is not an option is an argument of your function.
+
 !!! note
     For tasks to be processed you will need to have a worker cluster running in the background using `python manage.py qcluster`, or you need to configure Django Q2 to run in synchronous mode for testing using the [sync](configure.md#sync) option.
 

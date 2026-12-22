@@ -15,6 +15,7 @@ except core.exceptions.AppRegistryNotReady:
 from django_q.brokers import Broker, get_broker
 from django_q.conf import Conf, logger, setproctitle
 from django_q.models import Success, Task
+from django_q.options import drop_unknown_options, link_options
 from django_q.signals import post_chain_progress, post_execute, pre_chain_progress
 from django_q.signing import SignedPackage
 from django_q.tasks import async_chain
@@ -74,6 +75,16 @@ def monitor(result_queue: Queue, broker: Broker = None):
     logger.info(_("%(name)s stopped monitoring results") % {"name": proc_name})
 
 
+def drop_unknown_chain_options(task):
+    """
+    Clean the links still to run. `async_chain` refuses what is not an option, but
+    the chain may have been queued by a version that did not, and an exception here
+    ends the monitor.
+    """
+    for link in task["chain"]:
+        drop_unknown_options(link_options(link), f"chain [{task.get('group')}]")
+
+
 def save_task(task, broker: Broker):
     """
     Saves the task package to Django or the cache
@@ -82,6 +93,7 @@ def save_task(task, broker: Broker):
     """
     # enqueues next in a chain, whether or not this one is saved
     if task.get("chain", None):
+        drop_unknown_chain_options(task)
         # Give observers a chance to set up cross-process state (e.g. restoring
         # OpenTelemetry trace context from task["otel_carrier"]) before
         # async_chain fires pre_enqueue for the next link, and to tear it down
@@ -208,6 +220,7 @@ def save_cached(task, broker: Broker):
             broker.cache.set(group_key, group_list, timeout)
             # async_task next in a chain
             if task.get("chain", None):
+                drop_unknown_chain_options(task)
                 # Mirror save_task: paired pre/post signals around chain
                 # progression so observers see this branch too (used by cached
                 # groups that nest a chain).

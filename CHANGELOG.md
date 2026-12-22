@@ -6,6 +6,12 @@ and this project adheres to [Semantic Versioning](https://semver.org/spec/v2.0.0
 
 ## [0.5.0](https://github.com/tinuvi/django-q2-full-of-juice/tree/0.5.0) (unreleased)
 
+Projects coming from `0.4.0` keep their behaviour without changing any setting, except for what is marked as **Breaking** below.
+
+### Changed
+- **Breaking:** a key of `q_options` that is not an option raises a `TypeError` with its name, in `async_task`, `async_iter`, `async_chain`, `schedule` and the `AsyncTask`, `Iter` and `Chain` classes. It used to be ignored, so a typo in `timeout` went unnoticed; in `async_iter` it reached the function as an argument. `async_chain` checks every link before it queues the first one.
+  - What is already stored is not refused: a schedule, or a chain that was in the queue during the upgrade, runs as before and logs a `WARNING` with the name of the key.
+
 ### Fixed
 - `async_task` no longer removes `task_name` from the `q_options` dictionary of the caller. Using the same dictionary for a second task lost the name.
 - A chain goes on after a link that succeeded and is not saved, because of `save=False` or of a negative `save_limit`. It used to end there, without any error.

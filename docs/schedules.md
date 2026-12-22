@@ -135,6 +135,8 @@ Creates a schedule
 !!! note
     q_options does not accept the 'broker' key with a broker instance but accepts a 'broker_name' key instead. This can be used to specify the broker connection name to assign the task. If a broker with the specified name does not exist or is not running at the moment of placing the task in queue it fallbacks to the random broker/queue that handled the schedule.
 
+    `schedule()` raises a `TypeError` for any other key that is not an [option](tasks.md#q_options). A schedule that is already stored with one, or that was created through the admin or the model, still runs: the key is ignored and every run logs a `WARNING` with its name.
+
 <a id="schedule-model"></a>
 ### Schedule
 

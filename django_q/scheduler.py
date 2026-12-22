@@ -17,6 +17,7 @@ from django_q.brokers import Broker, get_broker
 from django_q.conf import Conf, logger
 from django_q.humanhash import humanize
 from django_q.models import Schedule
+from django_q.options import SCHEDULE_OPTIONS, drop_unknown_options
 from django_q.tasks import async_task
 from django_q.utils import close_old_django_connections, localtime
 
@@ -67,7 +68,12 @@ def scheduler(broker: Broker = None):
                     # single value won't eval to tuple, so:
                     if type(args) is not tuple:
                         args = (args,)
-                q_options = kwargs.get("q_options", {})
+                q_options = kwargs.get("q_options") or {}
+                drop_unknown_options(
+                    q_options, f"schedule [{s.name or s.id}]", SCHEDULE_OPTIONS
+                )
+                # not an option of async_task, only a way to name the cluster
+                broker_name = q_options.pop("broker_name", None)
                 if s.intended_date_kwarg:
                     kwargs[s.intended_date_kwarg] = s.next_run.isoformat()
                 if s.hook:
@@ -93,7 +99,7 @@ def scheduler(broker: Broker = None):
                 # send it to the cluster; any cluster name is allowed in multi-queue scenarios
                 # because `broker_name` is confusing, using `cluster` name is recommended and takes precedence
                 q_options["cluster"] = s.cluster or q_options.get(
-                    "cluster", q_options.pop("broker_name", None)
+                    "cluster", broker_name
                 )
                 if (
                     q_options["cluster"] is None
