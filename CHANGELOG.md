@@ -6,7 +6,7 @@ and this project adheres to [Semantic Versioning](https://semver.org/spec/v2.0.0
 
 ## [0.5.0](https://github.com/tinuvi/django-q2-full-of-juice/tree/0.5.0) (2026-12-22)
 
-Projects coming from `0.4.0` keep their behaviour without changing any setting, except for what is marked as **Breaking** below.
+**Run the migrations before you start this version:** until then no task can be queued. Projects coming from `0.4.0` do not have to change any setting. What can break a project is marked as **Breaking** below. The rest of what is in **Changed** and **Fixed** can also change what you see, such as how long a stop takes or what is logged about a schedule that failed.
 
 ### Added
 - `django_q.tasks.arm_schedule`, which makes sure that a schedule with a given name is going to run. When there is one already it can keep it, replace it, or only move it to an earlier time, and it returns the schedule with what happened. Once the transaction of the caller is committed there is a run ahead that sees its data, also when the scheduler was running that schedule at that moment.
@@ -27,7 +27,7 @@ Projects coming from `0.4.0` keep their behaviour without changing any setting, 
   - The migration stops when there are repeated names and lists them with their ids. It deletes nothing: rename or delete the ones you do not need, and migrate again.
   - You can migrate while processes of `0.4.0` are still running. The runs that they put in the queue are not seen by `has_pending_run`.
 - **Breaking:** a key of `q_options` that is not an option raises a `TypeError` with its name, in `async_task`, `async_iter`, `async_chain`, `schedule` and the `AsyncTask`, `Iter` and `Chain` classes. So does a `broker` in the `q_options` of `schedule`, which can not be stored: the schedule lost all of its keyword arguments. What is not a dictionary is refused with its type. An unknown key used to be ignored, so a typo in `timeout` went unnoticed; in `async_iter` it reached the function as an argument. `async_chain` checks every link before it queues the first one.
-  - What is already stored is not refused: a schedule, or a chain that was in the queue during the upgrade, runs as before and logs a `WARNING` with the name of the key.
+  - What is already stored is not refused: a schedule, or a chain that was in the queue during the upgrade, runs as before and logs a `WARNING` with the name of the key. The exception is a schedule that was stored with a `broker` there: its `kwargs` can not be read, which is now an error, as told below.
 - **Breaking:** `schedule()` raises a `ScheduleArgumentsError` for an argument that would not be the same once stored and read back, such as a `UUID`, a `Decimal`, a `datetime` or an enum. It used to store a text that the scheduler could not read.
 - **Breaking:** a schedule whose `kwargs` can not be read no longer runs without them: it is an error. The same goes for what used to be dropped in silence, as the `1` in `1, a=2`.
 - **Breaking:** the `enqueue` method of the broker has a new optional argument, `schedule_name`, and the scheduler passes it on for a schedule with a name. It only matters to a project that starts a `Cluster` with a broker class of its own: if that class overrides `enqueue` without this argument, a schedule with a name is not queued, stays due and is logged every round. Accept the argument and pass it to the method of the parent class. `manage.py qcluster` always uses the ORM broker.
