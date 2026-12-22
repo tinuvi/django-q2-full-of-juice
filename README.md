@@ -48,6 +48,7 @@ Everything the library provides, at a glance. **How you get it** points at the A
 | `ONCE` auto-cleanup & repeat countdown | ⚙️ | automatic once `repeats` reaches 0 |
 | Catch-up vs. skip missed runs | ⚙️ | `Q_CLUSTER={"catch_up": False}` |
 | One schedule per name, guaranteed by the database | ✅ | `arm_schedule(..., name="nightly", on_existing="keep")`, `has_pending_run("nightly")` |
+| Task that ends its own schedule | ✅ | `end_schedule()` within the task |
 | Manage schedules via Admin or ORM | ✅ | `Schedule` is a regular Django model |
 
 ### Reliability & security

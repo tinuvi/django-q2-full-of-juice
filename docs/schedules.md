@@ -145,11 +145,11 @@ Without one, it is created and the outcome is `created`. A schedule that is not 
     The schedule stays locked until your transaction ends, and any other process that arms the same name waits. The scheduler waits up to a second for it, and then leaves it for the next round. If you arm several names in one transaction, always do it in the same order, for the same reason as above.
 
 !!! note
-    A `save()` writes every field, as it was when you read the schedule, and so it can undo what was armed in the meantime. To change a schedule that is also armed, use `save(update_fields=[...])`, `update()`, or arm it with `on_existing='replace'`. For the same reason, a receiver of the signals of `Schedule` that arms the schedule they are about has to use `post_save` or `post_delete`: what it arms before that is overwritten or deleted.
+    A `save()` writes every field, as it was when you read the schedule, and so it can undo what was armed in the meantime, also for a run that then [ends the schedule](#ending-a-schedule-from-its-task). To change a schedule that is also armed, use `save(update_fields=[...])`, `update()`, or arm it with `on_existing='replace'`. For the same reason, a receiver of the signals of `Schedule` that arms the schedule they are about has to use `post_save` or `post_delete`: what it arms before that is overwritten or deleted.
 
 ### Pending runs
 
-[`has_pending_run()`](#has_pending_run) tells whether a schedule with a name has a run ahead: scheduled, in the queue, or with a worker. A task that failed and is going to be tried again counts too, and so does a schedule whose arguments can not be read, as the scheduler keeps trying it.
+[`has_pending_run()`](#has_pending_run) tells whether a schedule with a name has a run ahead: scheduled, in the queue, or with a worker. A task that failed and is going to be tried again counts too, and so does a schedule whose arguments can not be read, as the scheduler keeps trying it. When the task has a [chain](chain.md), only its first link counts: the later ones do not know the schedule.
 
 ```python
 from django_q.tasks import has_pending_run
@@ -161,6 +161,31 @@ if has_pending_run('pending emails'):
 Called by the task itself it is `True`, because of its own run, unless it runs [inline](tasks.md#synchronous-testing). In a receiver of [pre_enqueue](signals.md) the run is not in the queue yet, so it does not count. It needs the schedules and the queue in the same database, so it does not work when [orm](configure.md#orm) selects another one. It does not see the runs that a version before `0.5.0` put in the queue.
 
 These guarantees were made for PostgreSQL, and tested on it.
+
+## Ending a schedule from its task
+
+A task that finds out that there is nothing left to do can end the schedule that created it, with [`end_schedule()`](#end_schedule):
+
+```python
+from django_q.tasks import end_schedule
+
+def import_next_page():
+    if not import_page():
+        end_schedule()
+```
+
+The schedule is deleted as soon as the function returns. If it raises or times out after the call, the schedule goes on.
+
+What was armed or created after this run was queued is not deleted: neither a schedule that [`arm_schedule()`](#arm_schedule) armed in the meantime, even if it only kept it, nor a new one with the same name. Only arming counts: a schedule that was edited in the admin or saved in the meantime is deleted.
+
+Runs of the same schedule that are already in the queue, e.g. because of [catch_up](configure.md#catch_up), are not removed.
+
+When the task was not created by a schedule there is nothing to end and the function returns `False`, so the same task can also be queued by hand. The later links of a [chain](chain.md) and the [hook](tasks.md#async_task) are not the task that the schedule created.
+
+If other transactions have the schedule locked for more than a second, the schedule is not deleted and a `WARNING` is logged. The next run can ask again. The deletion itself has the same limit, so with a slow receiver or a large cascade of your own it can fail, and then an `ERROR` is logged. None of this makes the task fail: it has done its work.
+
+!!! note "In a thread or in another process"
+    A thread that the task starts does not know which task it belongs to, and there the function returns `False`. Call it from the task itself, or run the thread in a copy of its context: `Thread(target=contextvars.copy_context().run, args=(work,))`. In a process that the task starts it always returns `False`.
 
 ## Arguments
 
@@ -256,6 +281,17 @@ has_pending_run(name)
 | `name` | str | The name of the schedule. |
 
 **Returns:** `True` when a schedule with this name has a run ahead: scheduled, in the queue or with a worker. See [pending runs](#pending-runs).
+
+<a id="end_schedule"></a>
+### end_schedule()
+
+```python
+end_schedule()
+```
+
+Called by a task, asks for the end of the schedule that created it. See [ending a schedule from its task](#ending-a-schedule-from-its-task).
+
+**Returns:** `True` when the task was created by a schedule and is still running, `False` otherwise.
 
 <a id="schedule_arguments"></a>
 ### schedule_arguments()

@@ -206,6 +206,15 @@ the previous attempt). Receivers wanting retry-aware behavior can branch on
 key defaults to `1` in sync mode (`Q_CLUSTER["sync"] = True`), since sync
 mode bypasses the pusher and never re-delivers.
 
+When the task comes from a [schedule](schedules.md), the dictionary also
+carries a `task["schedule"]` key, from `pre_enqueue` to `post_execute`. It is a
+dictionary with the `id` and the `name` of the schedule, `None` for one without
+a name, and its `revision`, a number that changes every time the schedule is
+[armed](schedules.md#arming-a-schedule) and is `None` until the first one. Any
+other task does not have the key, so read it with `task.get("schedule")`. That
+includes the later links of a [chain](chain.md), whose first link came from a
+schedule.
+
 ### After executing a task
 
 - The `django_q.signals.post_execute_in_worker` signal is emitted after a task

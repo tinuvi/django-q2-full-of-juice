@@ -1,3 +1,4 @@
+import contextlib
 import pydoc
 import sys
 import traceback
@@ -18,7 +19,9 @@ except core.exceptions.AppRegistryNotReady:
     django.setup()
 
 from django_q.conf import Conf, error_reporter, logger, resource, setproctitle
+from django_q.current import running
 from django_q.exceptions import TimeoutException
+from django_q.scheduler import end_schedule_of
 from django_q.signals import post_execute_in_worker, post_spawn, pre_execute
 from django_q.timeout import TimeoutHandler
 from django_q.utils import close_old_django_connections, get_func_repr
@@ -109,9 +112,13 @@ def worker(
             if f is None:
                 # raise a meaningfull error if task["func"] is not a valid function
                 raise ValueError(f"Function {task['func']} is not defined")
-            with TimeoutHandler(timer_value):
+            with TimeoutHandler(timer_value), running(task) as run:
                 res = f(*task["args"], **task["kwargs"])
             result = (res, True)
+            if run.end_schedule:
+                # whatever happens there, this task has done its work
+                with contextlib.suppress(Exception):
+                    end_schedule_of(run.origin, sync=task.get("sync", False))
         except (Exception, TimeoutException) as e:
             if isinstance(e, TimeoutException):
                 timeout_error = True

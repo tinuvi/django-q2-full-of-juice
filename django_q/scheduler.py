@@ -20,7 +20,7 @@ from django_q.brokers import Broker, get_broker
 from django_q.conf import Conf, logger
 from django_q.exceptions import ScheduleArgumentsError, TimeoutException
 from django_q.humanhash import humanize
-from django_q.locks import LockedByAnother, lock_within
+from django_q.locks import LockedByAnother, lock_within, statement_timeout
 from django_q.models import Schedule
 from django_q.options import SCHEDULE_OPTIONS, Origin, drop_unknown_options
 from django_q.tasks import async_task, schedule_arguments
@@ -293,3 +293,65 @@ def _create_task(s, args, kwargs, broker: Broker):
         s.repeats = 0
     # save the schedule
     s.save()
+
+
+def end_schedule_of(origin, sync=False):
+    """
+    Delete the schedule that created a task, which asked for it with `end_schedule`
+    and succeeded.
+    """
+    label = origin.name or origin.id
+    problem = outcome = None
+    try:
+        if not sync:
+            _connect_again()
+        outcome = _end(origin)
+    except LockedByAnother:
+        logger.warning(
+            "Could not end schedule [%s]: it is locked by another transaction. "
+            "Its next run, if any, can ask again",
+            label,
+        )
+    except Exception as e:
+        # as in _run_schedule, only what can not show the arguments
+        problem = _describe(e)
+    if problem:
+        logger.error("Could not end schedule [%s]: %s", label, problem)
+    elif outcome == "ended":
+        logger.info("Ended schedule [%s], as its task asked", label)
+    elif outcome == "armed":
+        logger.info(
+            "Schedule [%s] goes on, as it was armed again after this run was created",
+            label,
+        )
+
+
+def _connect_again():
+    """In case the connection was lost while the function ran."""
+    close_old_django_connections()
+    connection = db.connections[_database()]
+    # Django only looks at one that gave an error, and an idle one can be lost too
+    if connection.connection is not None and not connection.is_usable():
+        connection.close()
+
+
+def _end(origin):
+    # The worker is not waiting for the function any more, but its time still counts.
+    # When it is up, the task runs again as if it had not succeeded.
+    database = _database()
+    with db.transaction.atomic(using=database):
+        # the id, because one with the same name can be a new one
+        rows = Schedule.objects.using(database).filter(pk=origin.id)
+        s = lock_within(WAIT, rows)
+        if s is None:
+            # it was to run once, or it is already over
+            return None
+        if s.revision != origin.revision:
+            # who armed it counts on a run that sees what they did
+            return "armed"
+        # there can be locks in what refers to it
+        with statement_timeout(WAIT, using=database):
+            s.delete()
+            # what would be left for the commit, which has no limit
+            db.connections[database].check_constraints()
+        return "ended"
