@@ -184,6 +184,44 @@ See [health checks](cluster.md#health_checks) for a probe.
 !!! warning
     Clusters that run in the same container or host need a path of their own, otherwise one of them hides that another is gone. Set it in [ALT_CLUSTERS](#alt-clusters).
 
+<a id="start_method"></a>
+## start_method
+
+How the processes of the cluster are started: `'fork'`, `'spawn'` or `'forkserver'`, the [start methods](https://docs.python.org/3/library/multiprocessing.html#contexts-and-start-methods) of `multiprocessing`. Defaults to `None`, which leaves the choice to Python. On Linux that is `fork` up to Python 3.13 and `forkserver` from 3.14 on.
+
+```python
+Q_CLUSTER = {
+    'name': 'myproject',
+    'start_method': 'fork',
+}
+```
+
+It only applies to the processes, queues and locks of the library. The default of the process that starts the cluster is not changed. A method that is not available on the platform makes the cluster fail when it starts.
+
+!!! note
+    With `spawn` and `forkserver`, a process inherits nothing: it loads Django again, from `DJANGO_SETTINGS_MODULE`. Settings made with `settings.configure()` are not there, nor are the signal receivers connected outside of `AppConfig.ready()`. With `forkserver`, the `pid` in the [status](monitor.md#status) of the cluster is the one of the fork server, which is the parent of the sentinel.
+
+    With `fork`, choose an alternative cluster with the `Q_CLUSTER_NAME` environment variable. The processes inherit the settings that were already loaded, so `qcluster --name` has no effect on them. See [cluster_name](#cluster_name).
+
+<a id="gc_freeze"></a>
+## gc_freeze
+
+Collects the garbage and freezes the heap, with `gc.collect()` and `gc.freeze()`, right before each fork: the one of the [sentinel](architecture.md#sentinel) and those of the pusher, the monitor and every worker, recycled ones included. Defaults to `False`.
+
+A forked process shares the memory of its parent until one of them writes to it. The garbage collector writes to every object it goes through, so the first full collection of a worker copies most of what it shared. Frozen objects are left out of it. A worker of a project with little more than Django keeps about 20 MB less for itself, and the more your project has in memory, the larger the difference.
+
+```python
+Q_CLUSTER = {
+    'name': 'myproject',
+    'start_method': 'fork',
+    'gc_freeze': True,
+}
+```
+
+- It only works with `fork`. With any other [start_method](#start_method), including the default one of the platform, the cluster fails when it starts.
+- Only what is loaded before the fork is shared. Django loads your apps and models by then, but the module of a task is imported by each worker, when it first runs one. Import it in `AppConfig.ready()` to share it as well.
+- It runs before the hooks your project registers with `os.register_at_fork`.
+
 <a id="exit_on_abnormal_death"></a>
 ## exit_on_abnormal_death
 

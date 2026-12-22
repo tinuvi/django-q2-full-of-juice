@@ -3,9 +3,9 @@ The code is derived from
 https://github.com/althonos/pronto/commit/3384010dfb4fc7c66a219f59276adef3288a886b
 """
 
-import multiprocessing
 import multiprocessing.queues
-import sys
+
+from django_q.processes import get_context
 
 
 class SharedCounter:
@@ -23,7 +23,7 @@ class SharedCounter:
     """
 
     def __init__(self, n=0):
-        self.count = multiprocessing.Value("i", n)
+        self.count = get_context().Value("i", n)
 
     def increment(self, n=1):
         """Increment the counter by n (default = 1)"""
@@ -50,12 +50,7 @@ class Queue(multiprocessing.queues.Queue):
     """
 
     def __init__(self, *args, **kwargs):
-        if sys.version_info < (3, 0):
-            super(Queue, self).__init__(*args, **kwargs)
-        else:
-            super(Queue, self).__init__(
-                *args, ctx=multiprocessing.get_context(), **kwargs
-            )
+        super().__init__(*args, ctx=get_context().get_context(), **kwargs)
         self.size = SharedCounter(0)
 
     def __getstate__(self):

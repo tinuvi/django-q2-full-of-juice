@@ -7,7 +7,7 @@ import socket
 import sys
 import threading
 import uuid
-from multiprocessing import Event, Process, Value, current_process
+from multiprocessing import Process, current_process
 from queue import Full
 from time import monotonic, sleep
 
@@ -38,6 +38,7 @@ from django_q.conf import (
 from django_q.heartbeat import Heartbeat
 from django_q.humanhash import humanize
 from django_q.monitor import monitor
+from django_q.processes import check_settings, freeze_heap, get_context
 from django_q.pusher import pusher
 from django_q.queues import Queue
 from django_q.scheduler import scheduler
@@ -126,10 +127,12 @@ class Cluster:
         if setproctitle:
             setproctitle.setproctitle(f"qcluster {current_process().name} {self.name}")
         self.stop_requested = False
+        check_settings()
         # Start Sentinel
-        self.stop_event = Event()
-        self.start_event = Event()
-        self.sentinel = Process(
+        context = get_context()
+        self.stop_event = context.Event()
+        self.start_event = context.Event()
+        self.sentinel = context.Process(
             target=Sentinel,
             name=f"Process-{uuid.uuid4().hex}",
             args=(
@@ -140,7 +143,18 @@ class Cluster:
                 self.timeout,
             ),
         )
+        freeze_heap()
+        if self.stop_requested:
+            # during the collection, which can take long with a large heap
+            self.start_event = None
+            self.stop_event = None
+            logger.info(_("Q Cluster %(name)s has stopped.") % {"name": self.name})
+            return self.pid
         self.sentinel.start()
+        if self.stop_requested:
+            # during the fork, when the signal handler had no sentinel to stop yet
+            self.stop()
+            return self.pid
         logger.info(_("Q Cluster %(name)s starting.") % {"name": self.name})
         # a stop requested from the signal handler clears the events of the cluster
         start_event = self.start_event
@@ -157,7 +171,7 @@ class Cluster:
 
     def stop(self) -> bool:
         self.stop_requested = True
-        if not self.sentinel.is_alive():
+        if self.sentinel is None or not self.sentinel.is_alive():
             return False
         logger.info(_("Q Cluster %(name)s stopping.") % {"name": self.name})
         self.stop_event.set()
@@ -274,7 +288,7 @@ class Sentinel:
             Queue(maxsize=Conf.QUEUE_LIMIT) if Conf.QUEUE_LIMIT else Queue()
         )
         self.result_queue = Queue()
-        self.event_out = Event()
+        self.event_out = get_context().Event()
         self.monitor = None
         self.pusher = None
         self.heartbeat = Heartbeat(Conf.HEARTBEAT_FILE)
@@ -286,8 +300,11 @@ class Sentinel:
         return self.broker.list_key if self.broker else "--"
 
     def start(self):
-        # first of all: a leftover must not outlive a cluster that fails to start
+        # first of all: a leftover must not outlive a sentinel that fails to start
         self.heartbeat.prepare()
+        # again: a process that is not a fork loads the settings by itself, and an
+        # alternative cluster has its own
+        check_settings()
         self.broker.ping()
         self.spawn_cluster()
         self.guard()
@@ -308,7 +325,9 @@ class Sentinel:
         """
         :type target: function or class
         """
-        p = Process(target=target, args=args, name=f"Process-{uuid.uuid4().hex}")
+        p = get_context().Process(
+            target=target, args=args, name=f"Process-{uuid.uuid4().hex}"
+        )
         p.daemon = True
         if target == worker:
             p.daemon = Conf.DAEMONIZE_WORKERS
@@ -319,6 +338,7 @@ class Sentinel:
             p.stopped_safely = None
             p.task_name = ""
             self.pool.append(p)
+        freeze_heap()
         p.start()
         return p
 
@@ -330,10 +350,10 @@ class Sentinel:
             worker,
             self.task_queue,
             self.result_queue,
-            Value("f", -1),
+            get_context().Value("f", -1),
             self.timeout,
             # counts the result handovers of the worker, written without a lock
-            Value("L", 0, lock=False),
+            get_context().Value("L", 0, lock=False),
         )
 
     def spawn_monitor(self) -> Process:

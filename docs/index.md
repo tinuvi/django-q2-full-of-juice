@@ -80,6 +80,8 @@ Everything the library provides, at a glance. **How you get it** points at the A
 | Signed (HMAC) task packages | ⚙️ | automatic, uses Django's `SECRET_KEY` |
 | Exit instead of hanging after an abnormal process death | 🧩 | `Q_CLUSTER={"exit_on_abnormal_death": True}` (needs a supervisor that restarts the cluster) |
 | Liveness probe without loading Django | 🧩 | `Q_CLUSTER={"heartbeat_file": "/tmp/qcluster.heartbeat"}` |
+| Choice of how processes are started | 🧩 | `Q_CLUSTER={"start_method": "fork"}` |
+| Workers that keep sharing memory after a garbage collection | 🧩 | `Q_CLUSTER={"start_method": "fork", "gc_freeze": True}` |
 | Compressed payloads | 🧩 | `Q_CLUSTER={"compress": True}` |
 
 ### Broker
