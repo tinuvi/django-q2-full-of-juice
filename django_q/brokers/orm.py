@@ -1,13 +1,13 @@
 from datetime import timedelta
 from time import sleep
 
-from django import db
 from django.db import transaction
 from django.utils import timezone
 
 from django_q.brokers import Broker
 from django_q.conf import Conf, logger
 from django_q.models import OrmQ
+from django_q.utils import close_stale_connections
 
 
 class ORM(Broker):
@@ -16,10 +16,10 @@ class ORM(Broker):
         if transaction.get_autocommit(
             using=Conf.ORM
         ):  # Only True when not in an atomic block
-            # Make sure stale connections in the broker thread are explicitly
-            #   closed before attempting DB access.
-            # logger.debug("Broker thread calling close_old_connections")
-            db.close_old_connections()
+            # Make sure stale connections in the broker thread are explicitly closed
+            # before attempting DB access. Not only the one of the queue: the monitor
+            # has no other chance to replace the one it stores cached results with.
+            close_stale_connections()
         else:
             logger.debug("Broker in an atomic transaction")
         return OrmQ.objects.using(Conf.ORM)

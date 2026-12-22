@@ -72,6 +72,16 @@ def localtime(value=None) -> datetime:
         return value
 
 
+def close_stale_connections():
+    """
+    Close the stale connections, except the ones in a transaction: for Django these are
+    stale too, and closing one discards what was done in it.
+    """
+    for connection in db.connections.all(initialized_only=True):
+        if connection.autocommit == connection.settings_dict["AUTOCOMMIT"]:
+            connection.close_if_unusable_or_obsolete()
+
+
 def close_old_django_connections():
     """
     Close django connections unless running with sync=True.

@@ -42,12 +42,7 @@ with transaction.atomic():
     async_task('orders.tasks.send_confirmation', order.pk)
 ```
 
-This only holds when both use the same database.
-
-!!! warning "Transactions on another database"
-    Do not call `async_task` while a transaction is open on a database other than the one of the queue.
-    Before it queues a task outside a transaction, the broker closes the connections Django considers obsolete, and a connection in the middle of a transaction on another database is one of them: that transaction is discarded without an error.
-    This is a known limitation. It does not affect a transaction on the database of the queue itself.
+This only holds when both use the same database. With the queue in [another one](configure.md#orm) the task is queued right away, whatever happens to the transaction.
 
 ### Delivery receipts
 

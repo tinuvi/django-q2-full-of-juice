@@ -9,6 +9,7 @@ from django.db import IntegrityError
 from django.utils import timezone
 
 # local
+from django_q.arguments import read_arguments, refuse_unreadable_arguments
 from django_q.brokers import get_broker
 from django_q.conf import Conf, logger
 from django_q.humanhash import uuid
@@ -127,6 +128,7 @@ def schedule(func, *args, **kwargs):
     cron = kwargs.pop("cron", None)
     cluster = kwargs.pop("cluster", None)
     intended_date_kwarg = kwargs.pop("intended_date_kwarg", None)
+    refuse_unreadable_arguments(args, kwargs)
 
     # check for name duplicates instead of am unique constraint
     if name and Schedule.objects.filter(name=name).exists():
@@ -151,6 +153,19 @@ def schedule(func, *args, **kwargs):
     s.full_clean()
     s.save()
     return s
+
+
+def schedule_arguments(schedule):
+    """
+    Read the arguments of a schedule, as the scheduler does.
+
+    :param Schedule schedule: the schedule.
+    :return: the arguments and the keyword arguments. The `q_options` of the schedule,
+        if any, are among the second.
+    :rtype: tuple(tuple, dict)
+    :raises ScheduleArgumentsError: when they are not Python literals.
+    """
+    return read_arguments(schedule)
 
 
 def result(task_id, wait=0, cached=Conf.CACHED):

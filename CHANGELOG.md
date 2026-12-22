@@ -10,10 +10,18 @@ Projects coming from `0.4.0` keep their behaviour without changing any setting, 
 
 ### Added
 - `heartbeat_file` setting, off by default: the path of a file whose modification date the sentinel updates in every guard cycle, also while the cluster stops. A liveness probe can read it with a shell, without loading Django. The file only shows up once the cluster is up, what a previous run left is removed at the start, and a path that can not be written makes `manage.py qcluster` exit with a non-zero code. See [Health checks](https://tinuvi.github.io/django-q2-full-of-juice/cluster/#health_checks).
+- `django_q.tasks.schedule_arguments`, which reads the arguments of a schedule the way the scheduler does.
+- `django_q.scheduler.due_schedules`, the search for the schedules to run, on its own. A tracer can leave out this query, which runs all the time, without losing the ones that queue the tasks.
+- `django_q.exceptions.ScheduleArgumentsError`, a `ValueError` for arguments that can not be stored or read back. It says the position and the type, never the value.
 
 ### Changed
 - **Breaking:** a key of `q_options` that is not an option raises a `TypeError` with its name, in `async_task`, `async_iter`, `async_chain`, `schedule` and the `AsyncTask`, `Iter` and `Chain` classes. So does a `broker` in the `q_options` of `schedule`, which can not be stored: the schedule lost all of its keyword arguments. What is not a dictionary is refused with its type. An unknown key used to be ignored, so a typo in `timeout` went unnoticed; in `async_iter` it reached the function as an argument. `async_chain` checks every link before it queues the first one.
   - What is already stored is not refused: a schedule, or a chain that was in the queue during the upgrade, runs as before and logs a `WARNING` with the name of the key.
+- **Breaking:** `schedule()` raises a `ScheduleArgumentsError` for an argument that would not be the same once stored and read back, such as a `UUID`, a `Decimal`, a `datetime` or an enum. It used to store a text that the scheduler could not read.
+- **Breaking:** a schedule whose `kwargs` can not be read no longer runs without them: it is an error. The same goes for what used to be dropped in silence, as the `1` in `1, a=2`.
+- One schedule that can not run no longer stops the others. Each one runs in a transaction of its own, instead of one for the whole round, and the one that failed is skipped, stays due and is logged every round. The round only ends early when there is no connection to the database.
+  - The `ERROR` of a schedule that failed still starts with `Could not create task from schedule`, followed by its name or id, the type of the error and where it was raised. It no longer has the message of the exception nor `exc_info`: both can show the arguments of the schedule, which can be personal data.
+  - A schedule locked by another transaction is left for the next round. The scheduler used to wait for it, and the sentinel with it.
 - The status of a cluster in the cache is valid for 10 seconds plus two `guard_cycle`, 11 seconds by default, instead of always 3. With a `guard_cycle` of 3 seconds or more, or when starting a process held the sentinel for that long, a cluster that was alive could vanish from `Stat`, `qinfo` and `qmonitor`. One that is gone now takes longer to vanish.
 
 ### Fixed
@@ -28,6 +36,7 @@ Projects coming from `0.4.0` keep their behaviour without changing any setting, 
   - The options given as keywords next to `q_options` were dropped too, and now count, as in `async_task`. With `async_iter(f, args, q_options={"timeout": 9}, cached=60)` the result is now in the cache and not in the database, and with `sync=True` the tasks run inline. The same goes for the `cached`, `sync` and `broker` of `Iter`. An option given in both places is the one of `q_options`, and the keyword goes to the function, also as in `async_task`.
   - `broker=None` stands for the default broker instead of raising an `AttributeError`.
 - `q_options=None` is the same as no `q_options`, also in `AsyncTask`. It raised an `AttributeError`.
+- With [orm](https://tinuvi.github.io/django-q2-full-of-juice/configure/#orm) in another database than the schedules, the scheduler queued the first due schedule again in every round and never got to the others. Queueing a task no longer discards a transaction that is open on another database.
 
 ## [0.4.0](https://github.com/tinuvi/django-q2-full-of-juice/tree/0.4.0) (2026-12-18)
 

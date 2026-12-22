@@ -386,7 +386,10 @@ class SchedulerOrmTests(TransactionTestCase):
         THEN the transaction must be called with the write database.
         """
         broker = get_broker(list_key="scheduler_test:q")
-        with mock.patch("django_q.cluster.db.transaction") as mocked_db:
+        with (
+            mock.patch("django_q.scheduler.due_schedules", return_value=[1]),
+            mock.patch("django_q.cluster.db.transaction") as mocked_db,
+        ):
             scheduler(broker=broker)
             mocked_db.atomic.assert_called_with(using="writable")
 
@@ -403,7 +406,10 @@ class SchedulerOrmTests(TransactionTestCase):
         THEN the transaction atomic must be called using the default connection.
         """
         broker = get_broker(list_key="scheduler_test:q")
-        with mock.patch("django_q.cluster.db.transaction") as mocked_db:
+        with (
+            mock.patch("django_q.scheduler.due_schedules", return_value=[1]),
+            mock.patch("django_q.cluster.db.transaction") as mocked_db,
+        ):
             scheduler(broker=broker)
             mocked_db.atomic.assert_called_with(using="default")
 
