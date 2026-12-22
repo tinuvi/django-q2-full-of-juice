@@ -21,7 +21,11 @@ from django_q.humanhash import humanize
 from django_q.models import Schedule
 from django_q.options import SCHEDULE_OPTIONS, drop_unknown_options
 from django_q.tasks import async_task, schedule_arguments
-from django_q.utils import close_old_django_connections, localtime
+from django_q.utils import (
+    close_old_django_connections,
+    close_stale_connections,
+    localtime,
+)
 
 # how many lines of code to log from each end of a traceback
 FRAMES = 10
@@ -84,6 +88,8 @@ def _run_schedule(pk, broker: Broker):
     # arguments, which can be personal data. An error tracker takes the variables of
     # the frames too, so neither the schedule nor the exception are among these.
     logger.error("Could not create task from schedule [%s]: %s", label, problem)
+    # the next one must not pay for a connection that this one lost
+    close_stale_connections()
     return not lost_connection
 
 

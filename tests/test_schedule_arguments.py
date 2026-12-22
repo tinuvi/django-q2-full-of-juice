@@ -32,6 +32,7 @@ class ReadTests(TestCase):
             (None, None, ((), {})),
             ("", "", ((), {})),
             ("()", "{}", ((), {})),
+            (None, " \n", ((), {})),
             ("1", "a=1", ((1,), {"a": 1})),
             ("1, 'b'", "{'a': 1}", ((1, "b"), {"a": 1})),
             ("[1, 2]", "a=[1], b={'c': 2},", (([1, 2],), {"a": [1], "b": {"c": 2}})),
@@ -70,6 +71,8 @@ class ReadTests(TestCase):
             (None, f"{{'email': '{SECRET}', 'user': <User: 1>}}"),
             (None, f"email='{SECRET}', user=User(1)"),
             # would lose something without a word
+            (None, f"# email='{SECRET}'"),
+            (None, "\\"),
             (None, f"'{SECRET}', a=1"),
             (None, f"a=1, **{{'b': '{SECRET}'}}"),
             (None, "a=1)(b=2"),

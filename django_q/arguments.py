@@ -81,6 +81,8 @@ def _call_keywords(text):
         not isinstance(call, ast.Call)
         or not isinstance(call.func, ast.Name)
         or call.args
+        # a comment and nothing else
+        or (text.strip() and not call.keywords)
     ):
         return False, None
     if len({keyword.arg for keyword in call.keywords}) < len(call.keywords):

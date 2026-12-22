@@ -14,6 +14,9 @@ from django_q.brokers import Broker, get_broker
 from django_q.brokers.orm import ORM
 from django_q.conf import Conf, check_removed_settings
 from django_q.models import OrmQ, Schedule
+from django_q.monitor import monitor
+from django_q.queues import Queue
+from django_q.signals import post_execute
 from django_q.tasks import async_task
 
 REMOVED_BROKER_SETTINGS = (
@@ -312,21 +315,30 @@ class TransactionalEnqueueTests(TransactionTestCase):
 class QueueDatabaseTests(TransactionTestCase):
     databases = {"default", "queue"}
 
-    def test_only_a_stale_connection_of_the_queue_is_replaced(self):
-        def both():
-            return [connections[alias].connection for alias in ("default", "queue")]
+    def test_the_monitor_replaces_a_lost_connection_to_the_other_database(self):
+        """It only uses it for a cached result, or in a receiver as here."""
+        counted, results = [], Queue()
 
+        def receiver(sender, task, **kwargs):
+            counted.append(Schedule.objects.count())
+            if task["name"] == "first":
+                # as a restart or a failover
+                pid = connections["default"].connection.info.backend_pid
+                with connections["queue"].cursor() as cursor:
+                    cursor.execute("SELECT pg_terminate_backend(%s)", [pid])
+
+        post_execute.connect(receiver)
+        self.addCleanup(post_execute.disconnect, receiver)
         with patch.object(Conf, "ORM", "queue"):
-            broker = get_broker("queue_database_test")
-            for alias in ("default", "queue"):
-                connections[alias].ensure_connection()
-                # what CONN_MAX_AGE does
-                connections[alias].close_at = 0
-            before = both()
-            broker.queue_size()
+            broker = get_broker()
+            for name in ("first", "second", "third"):
+                task = {"name": name, "func": "math.floor", "save": False}
+                task.update(success=True, ack_id=broker.enqueue(name))
+                results.put(task)
+            results.put("STOP")
+            monitor(results, broker=broker)
 
-        self.assertIs(both()[0], before[0])
-        self.assertIsNot(both()[1], before[1])
+        self.assertEqual(counted, [0, 0, 0])
 
     def test_orm_setting_says_which_database_holds_the_queue(self):
         with patch.object(Conf, "ORM", "queue"):

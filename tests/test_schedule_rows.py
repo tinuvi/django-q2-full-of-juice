@@ -313,6 +313,16 @@ class BadRowTests(ScheduleRowsTestCase):
         self.assertIn(f"schedule [{found[0]}]: ", message)
         self.assertEqual(self.queued(), ["last"])
 
+    def test_a_connection_lost_after_the_commit_is_not_of_the_next_one(self):
+        self.on_enqueue_of("bad", lambda: transaction.on_commit(self.lose_connection))
+        self.due("bad")
+        self.due("last")
+
+        (message,) = self.run_with_errors()
+
+        self.assertIn("schedule [bad]: ", message)
+        self.assertEqual(self.queued(), ["bad", "last"])
+
     def test_a_failed_search_is_logged_as_before(self):
         with (
             patch.object(scheduler_module, "due_schedules", side_effect=RuntimeError),

@@ -7,12 +7,12 @@ and this project adheres to [Semantic Versioning](https://semver.org/spec/v2.0.0
 ## [0.5.0](https://github.com/tinuvi/django-q2-full-of-juice/tree/0.5.0) (unreleased)
 
 Projects coming from `0.4.0` keep their behaviour without changing any setting, except for what is marked as **Breaking** below.
-- `django_q.tasks.schedule_arguments`, which reads the arguments of a schedule the way the scheduler does.
-- `django_q.scheduler.due_schedules`, the search for the schedules to run, on its own. A tracer can leave out this query, which runs all the time, without losing the ones that queue the tasks.
-- `django_q.exceptions.ScheduleArgumentsError`, a `ValueError` for arguments that can not be stored or read back. It says the position and the type, never the value.
 
 ### Added
 - `heartbeat_file` setting, off by default: the path of a file whose modification date the sentinel updates in every guard cycle, also while the cluster stops. A liveness probe can read it with a shell, without loading Django. The file only shows up once the cluster is up, what a previous run left is removed at the start, and a path that can not be written makes `manage.py qcluster` exit with a non-zero code. See [Health checks](https://tinuvi.github.io/django-q2-full-of-juice/cluster/#health_checks).
+- `django_q.tasks.schedule_arguments`, which reads the arguments of a schedule the way the scheduler does.
+- `django_q.scheduler.due_schedules`, the search for the schedules to run, on its own. A tracer can leave out this query, which runs all the time, without losing the ones that queue the tasks.
+- `django_q.exceptions.ScheduleArgumentsError`, a `ValueError` for arguments that can not be stored or read back. It says the position and the type, never the value.
 
 ### Changed
 - **Breaking:** a key of `q_options` that is not an option raises a `TypeError` with its name, in `async_task`, `async_iter`, `async_chain`, `schedule` and the `AsyncTask`, `Iter` and `Chain` classes. So does a `broker` in the `q_options` of `schedule`, which can not be stored: the schedule lost all of its keyword arguments. What is not a dictionary is refused with its type. An unknown key used to be ignored, so a typo in `timeout` went unnoticed; in `async_iter` it reached the function as an argument. `async_chain` checks every link before it queues the first one.
