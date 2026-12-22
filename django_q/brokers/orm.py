@@ -16,10 +16,10 @@ class ORM(Broker):
         if transaction.get_autocommit(
             using=Conf.ORM
         ):  # Only True when not in an atomic block
-            # Make sure stale connections in the broker thread are explicitly
-            #   closed before attempting DB access.
-            # logger.debug("Broker thread calling close_old_connections")
-            db.close_old_connections()
+            # Make sure a stale connection in the broker thread is explicitly closed
+            # before attempting DB access. Only the one of the queue: for Django, one
+            # in the middle of a transaction is stale too, and closing it discards it.
+            db.connections[Conf.ORM].close_if_unusable_or_obsolete()
         else:
             logger.debug("Broker in an atomic transaction")
         return OrmQ.objects.using(Conf.ORM)

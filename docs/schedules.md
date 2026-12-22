@@ -117,7 +117,7 @@ A schedule created through the admin or the model is not checked until it runs. 
 
 ## Errors
 
-Each schedule runs in a transaction of its own. When one of them can not run, because its arguments can not be read or because of any other error, only that one is skipped: the others of the same round are queued and saved. The one that failed stays due, so the scheduler tries it again every round and logs an `ERROR` each time, until it is fixed or deleted:
+Each schedule runs in a transaction of its own. When one of them can not run, because its arguments can not be read or because of any other error, only that one is skipped: the others of the same round are queued and saved. The one that failed stays due, so the scheduler tries it again every round and logs an `ERROR` each time, until it is fixed or deleted. Only without a connection to the database does the round end, for all of them:
 
 ```
 Could not create task from schedule [nightly report]: args can not be read: not Python literals

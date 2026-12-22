@@ -90,10 +90,10 @@ def _run_schedule(pk, broker: Broker):
 def _try_to_run(pk, broker: Broker):
     """
     Run one schedule in a transaction of its own. When it fails, returns its label,
-    what happened and whether the connection was lost.
+    what happened and whether there is no connection.
     """
     database = _database()
-    connection = connected_to = None
+    connection = connected_to = s = None
     label = pk
     try:
         with db.transaction.atomic(using=database):
@@ -120,11 +120,17 @@ def _try_to_run(pk, broker: Broker):
             _create_task(s, args, kwargs, broker)
         return None
     except (Exception, TimeoutException) as e:
-        # not only is_usable(): Django connects again on the way out of the transaction
-        lost_connection = isinstance(e, db.Error) and (
-            connection is None
-            or connection.connection is not connected_to
-            or not connection.is_usable()
+        # Lost after the schedule was read, its own task may be the reason, and then it
+        # would be every round. Go on: if the database is gone, the next one tells.
+        # Not only is_usable(): Django connects again on the way out of the transaction.
+        lost_connection = (
+            s is None
+            and isinstance(e, db.Error)
+            and (
+                connection is None
+                or connection.connection is not connected_to
+                or not connection.is_usable()
+            )
         )
         return label, _describe(e), lost_connection
 

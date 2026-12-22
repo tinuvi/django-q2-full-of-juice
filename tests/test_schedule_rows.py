@@ -8,12 +8,14 @@ import uuid
 from datetime import timedelta
 from unittest.mock import patch
 
+from django import db
 from django.db import connection, connections, transaction
 from django.test import TransactionTestCase
 from django.utils import timezone
 
 from django_q import scheduler as scheduler_module
 from django_q.brokers import get_broker
+from django_q.conf import Conf
 from django_q.models import OrmQ, Schedule
 from django_q.scheduler import due_schedules, scheduler
 from django_q.signals import pre_enqueue
@@ -234,25 +236,49 @@ class BadRowTests(ScheduleRowsTestCase):
         self.assertEqual(self.queued(), ["last"])
         self.assertLess(Schedule.objects.get(name="bad").next_run, timezone.now())
 
-    def test_a_lost_connection_ends_the_round(self):
-        def lose_connection():
-            with connection.cursor() as cursor:
-                cursor.execute("SELECT pg_terminate_backend(pg_backend_pid())")
+    def lose_connection(self):
+        with connection.cursor() as cursor:
+            cursor.execute("SELECT pg_terminate_backend(pg_backend_pid())")
 
+    def test_one_that_always_loses_the_connection_does_not_stop_the_others(self):
         self.due("first")
-        self.due("second")
+        bad = self.due("bad")
         self.due("last")
-        self.on_enqueue_of("second", lose_connection)
+        self.on_enqueue_of("bad", self.lose_connection)
 
-        (message,) = self.run_with_errors()
+        for _ in range(2):
+            (message,) = self.run_with_errors()
+            self.assertIn("schedule [bad]: django.db.utils.OperationalError", message)
 
-        self.assertIn("schedule [second]: django.db.utils.OperationalError", message)
+        self.assertEqual(self.queued(), ["first", "last"])
+        self.assertEqual(due_schedules(), [bad.pk])
+
+    def test_a_connection_that_does_not_come_back_ends_the_round(self):
+        nowhere = patch.dict(connection.settings_dict, {"HOST": "127.0.0.1", "PORT": 1})
+
+        def lose_the_database():
+            nowhere.start()
+            self.lose_connection()
+
+        for name in ("first", "second", "third", "last"):
+            self.due(name)
+        self.on_enqueue_of("second", lose_the_database)
+        try:
+            messages = self.run_with_errors()
+        finally:
+            nowhere.stop()
+
+        # the second one could have been the cause, the third one tells that it is not
+        self.assertEqual(len(messages), 2)
+        third = Schedule.objects.get(name="third")
+        self.assertIn("schedule [second]: django.db.utils.Operational", messages[0])
+        self.assertIn(f"schedule [{third.pk}]: django.db.utils.Oper", messages[1])
         self.assertEqual(self.queued(), ["first"])
         # and only the round
         self.doCleanups()
         with self.assertNoLogs("django-q", "ERROR"):
             scheduler(broker=self.broker)
-        self.assertEqual(self.queued(), ["first", "second", "last"])
+        self.assertEqual(self.queued(), ["first", "second", "third", "last"])
 
     def test_no_connection_ends_the_round_with_one_error(self):
         found = [self.due("first").pk, self.due("last").pk]
@@ -268,6 +294,25 @@ class BadRowTests(ScheduleRowsTestCase):
             f"schedule [{found[0]}]: django.db.utils.OperationalError", message
         )
 
+    def test_an_error_with_the_connection_up_does_not_end_the_round(self):
+        found = [self.due("first").pk, self.due("last").pk]
+        due, errors = scheduler_module._due, iter([db.OperationalError, None])
+
+        def fail_once(schedules):
+            error = next(errors)
+            if error:
+                raise error
+            return due(schedules)
+
+        with (
+            patch.object(scheduler_module, "due_schedules", return_value=found),
+            patch.object(scheduler_module, "_due", fail_once),
+        ):
+            (message,) = self.run_with_errors()
+
+        self.assertIn(f"schedule [{found[0]}]: ", message)
+        self.assertEqual(self.queued(), ["last"])
+
     def test_a_failed_search_is_logged_as_before(self):
         with (
             patch.object(scheduler_module, "due_schedules", side_effect=RuntimeError),
@@ -278,6 +323,27 @@ class BadRowTests(ScheduleRowsTestCase):
         (record,) = logs.records
         self.assertEqual(record.getMessage(), "Could not create task from schedule")
         self.assertIsNotNone(record.exc_info)
+
+
+class QueueInAnotherDatabaseTests(ScheduleRowsTestCase):
+    databases = {"default", "queue"}
+
+    def test_each_schedule_runs_once(self):
+        self.due("hourly", schedule_type=Schedule.HOURLY)
+        self.due("once")
+        with (
+            patch.object(Conf, "ORM", "queue"),
+            self.assertNoLogs("django-q", "ERROR"),
+        ):
+            for _ in range(3):
+                scheduler(broker=self.broker)
+
+        tasks = [
+            SignedPackage.loads(q.payload)["group"]
+            for q in OrmQ.objects.using("queue").order_by("pk")
+        ]
+        self.assertEqual(tasks, ["hourly", "once"])
+        self.assertGreater(Schedule.objects.get().next_run, timezone.now())
 
 
 class DueSchedulesTests(ScheduleRowsTestCase):

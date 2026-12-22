@@ -6,14 +6,14 @@ from unittest.mock import patch
 
 from django.conf import settings
 from django.core.exceptions import ImproperlyConfigured
-from django.db import transaction
+from django.db import connections, transaction
 from django.test import SimpleTestCase, TransactionTestCase, override_settings
 
 import django_q.conf
 from django_q.brokers import Broker, get_broker
 from django_q.brokers.orm import ORM
 from django_q.conf import Conf, check_removed_settings
-from django_q.models import OrmQ
+from django_q.models import OrmQ, Schedule
 from django_q.tasks import async_task
 
 REMOVED_BROKER_SETTINGS = (
@@ -312,6 +312,22 @@ class TransactionalEnqueueTests(TransactionTestCase):
 class QueueDatabaseTests(TransactionTestCase):
     databases = {"default", "queue"}
 
+    def test_only_a_stale_connection_of_the_queue_is_replaced(self):
+        def both():
+            return [connections[alias].connection for alias in ("default", "queue")]
+
+        with patch.object(Conf, "ORM", "queue"):
+            broker = get_broker("queue_database_test")
+            for alias in ("default", "queue"):
+                connections[alias].ensure_connection()
+                # what CONN_MAX_AGE does
+                connections[alias].close_at = 0
+            before = both()
+            broker.queue_size()
+
+        self.assertIs(both()[0], before[0])
+        self.assertIsNot(both()[1], before[1])
+
     def test_orm_setting_says_which_database_holds_the_queue(self):
         with patch.object(Conf, "ORM", "queue"):
             broker = get_broker("queue_database_test")
@@ -326,3 +342,13 @@ class QueueDatabaseTests(TransactionTestCase):
             self.assertEqual(broker.lock_size(), 1)
             broker.acknowledge(ack_id)
             self.assertFalse(OrmQ.objects.using("queue").exists())
+
+    def test_a_transaction_on_the_other_database_goes_on(self):
+        with patch.object(Conf, "ORM", "queue"):
+            with transaction.atomic():
+                Schedule.objects.create(func="math.floor", name="before")
+                async_task("math.floor", 1.5)
+                Schedule.objects.create(func="math.floor", name="after")
+
+        self.assertEqual(Schedule.objects.count(), 2)
+        self.assertEqual(OrmQ.objects.using("queue").count(), 1)

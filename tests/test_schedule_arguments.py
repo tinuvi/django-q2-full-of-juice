@@ -7,7 +7,6 @@ from decimal import Decimal
 from django.test import TestCase
 from django.utils.safestring import mark_safe
 
-from django_q.brokers import get_broker
 from django_q.exceptions import ScheduleArgumentsError
 from django_q.models import Schedule
 from django_q.tasks import schedule, schedule_arguments
@@ -125,8 +124,8 @@ class StoreTests(TestCase):
             ((object(),), {}, "args[0] is a object "),
             (
                 (),
-                {"q_options": {"broker": get_broker()}},
-                "kwargs['q_options']['broker'] is a django_q.brokers.orm.ORM ",
+                {"q_options": {"group": uuid.uuid4()}},
+                "kwargs['q_options']['group'] is a uuid.UUID ",
             ),
             # the keys inside of an argument are data too
             (
