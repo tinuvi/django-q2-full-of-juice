@@ -1,7 +1,6 @@
 """Provides task functionality."""
 
 # Standard
-from multiprocessing import Value
 from time import sleep, time
 
 # django
@@ -20,6 +19,7 @@ from django_q.options import (
     link_options,
     refuse_unknown_options,
 )
+from django_q.processes import get_context
 from django_q.queues import Queue
 from django_q.signals import post_enqueue, pre_enqueue
 from django_q.signing import SignedPackage
@@ -820,7 +820,7 @@ def _sync(pack):
     task = SignedPackage.loads(pack)
     task_queue.put(task)
     task_queue.put("STOP")
-    worker(task_queue, result_queue, Value("f", -1))
+    worker(task_queue, result_queue, get_context().Value("f", -1))
     result_queue.put("STOP")
     monitor(result_queue)
     task_queue.close()

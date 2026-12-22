@@ -1,3 +1,5 @@
+import gc
+import multiprocessing
 import os
 import signal
 import threading
@@ -102,3 +104,8 @@ def report_pid_and_sleep(key, seconds, payload=None):
     """
     cache.set(key, os.getpid(), 300)
     sleep(seconds)
+
+
+def report_process():
+    """How the process that runs it was started, and how much of its heap is frozen."""
+    return type(multiprocessing.current_process()).__name__, gc.get_freeze_count()

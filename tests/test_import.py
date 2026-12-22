@@ -140,7 +140,7 @@ class QueueSizeSupportTests(SimpleTestCase):
         self.addCleanup(support.stop)
 
     def test_is_found_out_once(self):
-        with mock.patch.object(conf, "Queue", side_effect=Queue) as queue:
+        with mock.patch("django_q.queues.Queue", side_effect=Queue) as queue:
             self.assertIs(Conf.QSIZE, True)
             self.assertIs(Conf.QSIZE, True)
         queue.assert_called_once_with()
@@ -149,5 +149,5 @@ class QueueSizeSupportTests(SimpleTestCase):
         for error in (NotImplementedError, OSError):
             with self.subTest(error=error.__name__):
                 Conf.QSIZE = conf.QueueSizeSupport()
-                with mock.patch.object(conf, "Queue", side_effect=error):
+                with mock.patch("django_q.queues.Queue", side_effect=error):
                     self.assertIs(Conf.QSIZE, False)

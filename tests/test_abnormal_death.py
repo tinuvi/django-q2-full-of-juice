@@ -774,7 +774,7 @@ class ClusterWaitTests(SimpleTestCase):
     def test_start_returns_when_the_sentinel_ends_before_it_is_up(self):
         self.cluster.stop_requested = True
         with (
-            mock.patch.object(cluster_module, "Process") as process_class,
+            mock.patch("multiprocessing.Process") as process_class,
             self.assertLogs(LOGGER_NAME, level="CRITICAL") as logs,
         ):
             process_class.return_value.is_alive.return_value = False
@@ -798,7 +798,7 @@ class ClusterWaitTests(SimpleTestCase):
             self.cluster.start_event = self.cluster.stop_event = None
 
         with (
-            mock.patch.object(cluster_module, "Process") as process_class,
+            mock.patch("multiprocessing.Process") as process_class,
             mock.patch.object(
                 cluster_module, "sleep", side_effect=stop_from_the_signal_handler
             ),
@@ -816,7 +816,7 @@ class ClusterWaitTests(SimpleTestCase):
             self.cluster.sentinel.is_alive.return_value = False
 
         with (
-            mock.patch.object(cluster_module, "Process"),
+            mock.patch("multiprocessing.Process"),
             mock.patch.object(
                 cluster_module, "sleep", side_effect=stop_from_the_signal_handler
             ),

@@ -10,8 +10,6 @@ from django.conf import settings
 from django.core.exceptions import ImproperlyConfigured
 from django.utils.translation import gettext_lazy as _
 
-from django_q.queues import Queue
-
 # The "selectable" entry points were introduced in importlib_metadata 3.6 and Python 3.10.
 if sys.version_info < (3, 10):
     from importlib_metadata import entry_points
@@ -106,6 +104,9 @@ class QueueSizeSupport:
     """
 
     def __get__(self, instance, owner):
+        # the queues need the settings of this module
+        from django_q.queues import Queue
+
         # OSX doesn't implement qsize because of missing sem_getvalue()
         try:
             supported = Queue().qsize() == 0
@@ -184,6 +185,14 @@ class Conf:
     # Path of a file whose date the sentinel updates in every guard cycle, for
     # probes that can not afford to load Django. Off by default.
     HEARTBEAT_FILE = conf.get("heartbeat_file", None)
+
+    # How the processes of the cluster are started: "fork", "spawn" or "forkserver".
+    # The default of multiprocessing when it is not set.
+    START_METHOD = conf.get("start_method", None)
+
+    # Collect and freeze the heap before each fork, so that the garbage collector of
+    # the child does not write to the memory it shares with its parent. Off by default.
+    GC_FREEZE = conf.get("gc_freeze", False)
 
     # Exit the whole cluster with a non-zero code when a worker, the pusher or the
     # monitor dies abnormally, instead of reincarnating it over queues the dead
