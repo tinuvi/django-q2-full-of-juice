@@ -84,7 +84,6 @@ Everything the library provides, at a glance. **How you get it** points at the A
 | Lifecycle signals (`post_spawn`, `pre_enqueue`, `post_enqueue`, `pre_execute`, `post_execute`, `post_execute_in_worker`) | ✅ | connect Django signals from `django_q.signals` |
 | Chain-progress signals (`pre_chain_progress` / `post_chain_progress`) | ✅ | carry cross-process context (e.g. OpenTelemetry) across chain links |
 | OpenTelemetry-style instrumentation | 🧩 | built on the signals above — see [`opentelemetry-instrumentation-django-q2-full-of-juice`](https://github.com/tinuvi/opentelemetry-instrumentation-django-q2-full-of-juice) |
-| Localized UI (English / German / Turkish / French) | ✅ | automatic via Django i18n |
 
 ## OpenTelemetry
 
@@ -121,7 +120,6 @@ See the [package documentation](https://github.com/tinuvi/opentelemetry-instrume
 - Supports the Django ORM broker only: the Redis, IronMQ, Amazon SQS and MongoDB brokers were removed, use upstream [django-q2](https://github.com/django-q2/django-q2) if you need one of them
 - Updated all current dependencies
 - Added tests for Django 4.x and 5.x
-- Added Turkish language
 - Improved admin area
 - Fixed a lot of issues
 
@@ -317,10 +315,9 @@ Running tests is easy with docker compose, it will also start the necessary data
 make test
 ```
 
-## Locale
+## Language
 
-Currently available in English, German, Turkish, and French.
-Translation pull requests are always welcome.
+The library is available in English only, and translations are not accepted.
 
 ## Acknowledgements
 

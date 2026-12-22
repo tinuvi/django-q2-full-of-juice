@@ -4,6 +4,11 @@ All notable changes to this project will be documented in this file.
 The format is based on [Keep a Changelog](https://keepachangelog.com/en/1.0.0/),
 and this project adheres to [Semantic Versioning](https://semver.org/spec/v2.0.0.html).
 
+## Unreleased
+
+### Removed
+- The translation catalogs. The library is available in English only. No version of `django-q2-full-of-juice` on PyPI had them compiled, so nothing changes for a project that installs it from there.
+
 ## [0.5.0](https://github.com/tinuvi/django-q2-full-of-juice/tree/0.5.0) (2026-12-22)
 
 **Run the migrations before you start this version:** until then no task can be queued. Projects coming from `0.4.0` do not have to change any setting. What can break a project is marked as **Breaking** below. The rest of what is in **Changed** and **Fixed** can also change what you see, such as how long a stop takes or what is logged about a schedule that failed.
