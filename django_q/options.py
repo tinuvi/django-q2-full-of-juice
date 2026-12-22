@@ -1,6 +1,7 @@
 """The options of a task, and what to do with the ones that do not exist."""
 
 from collections.abc import Mapping
+from typing import NamedTuple, Optional
 
 from django_q.conf import logger
 
@@ -24,6 +25,18 @@ OPTION_KEYS = (
 TASK_OPTIONS = frozenset((*OPTION_KEYS, "task_name"))
 # a broker can not be stored, only named
 SCHEDULE_OPTIONS = TASK_OPTIONS - {"broker"} | {"broker_name"}
+
+
+class Origin(NamedTuple):
+    """
+    The schedule a task comes from. Only the scheduler makes one, as the `schedule` of
+    the `q_options` it gives to `async_task`. It is not an option: `schedule` can be the
+    name of an argument of the function, and nobody else can say where a task comes from.
+    """
+
+    id: int
+    name: Optional[str]
+    revision: Optional[int]
 
 
 def refuse_unknown_options(q_options, known=TASK_OPTIONS):

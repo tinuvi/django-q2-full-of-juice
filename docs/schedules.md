@@ -103,6 +103,65 @@ Check out the [shell](examples.md#shell) examples if you want to schedule regula
 !!! note
     Schedules needs the optional [Croniter](install.md#croniter_package) package installed to parse cron expressions.
 
+## Names
+
+The name of a schedule is optional and, when it has one, unique. The database guarantees it: when two processes create the same name at the same time, one of them gets an `IntegrityError`, as does everyone who comes later. After the one of [`schedule()`](#schedule) your transaction is still usable.
+
+To know who is first, `schedule()` waits for the other transaction that is creating the same name. Two transactions that create the same names in opposite orders end in a deadlock, and the database aborts one of them: if you create several in one transaction, always do it in the same order.
+
+### Arming a schedule
+
+To make sure that something is going to run, without caring whether it is already scheduled, use [`arm_schedule()`](#arm_schedule):
+
+```python
+from datetime import timedelta
+
+from django.db import transaction
+from django.utils import timezone
+
+from django_q.tasks import arm_schedule
+
+with transaction.atomic():
+    order.confirm()
+    armed, outcome = arm_schedule(
+        'orders.tasks.send_pending_emails',
+        name='pending emails',
+        next_run=timezone.now() + timedelta(minutes=5),
+        on_existing='earliest',
+    )
+```
+
+Once this transaction is committed there is a run ahead, and it sees what the transaction wrote. This needs the schedules, the queue and your data in the same database. If the scheduler is running that very schedule at this moment, the call waits for it and arms another run: the one that has just been queued may be too early to see your data.
+
+| `on_existing` | When there is a schedule with this name | Outcome |
+|---|---|---|
+| `'keep'` | It stays as it is. | `kept` |
+| `'replace'` | It gets the new definition: function, arguments, type, next run and everything else. | `replaced` |
+| `'earliest'` | Only its next run changes, when the new one is earlier. The ones after it are counted from there, except with a cron expression. | `moved_earlier` or `kept` |
+
+Without one, it is created and the outcome is `created`. A schedule that is not going to run is always replaced, whatever `on_existing` says: its `repeats` got to `0`, or its arguments [can not be read](#errors). The first is also how a schedule is paused in the admin, so arming it ends the pause.
+
+!!! warning
+    The schedule stays locked until your transaction ends, and any other process that arms the same name waits. The scheduler waits up to a second for it, and then leaves it for the next round. If you arm several names in one transaction, always do it in the same order, for the same reason as above.
+
+!!! note
+    A `save()` writes every field, as it was when you read the schedule, and so it can undo what was armed in the meantime. To change a schedule that is also armed, use `save(update_fields=[...])`, `update()`, or arm it with `on_existing='replace'`. For the same reason, a receiver of the signals of `Schedule` that arms the schedule they are about has to use `post_save` or `post_delete`: what it arms before that is overwritten or deleted.
+
+### Pending runs
+
+[`has_pending_run()`](#has_pending_run) tells whether a schedule with a name has a run ahead: scheduled, in the queue, or with a worker. A task that failed and is going to be tried again counts too, and so does a schedule whose arguments can not be read, as the scheduler keeps trying it.
+
+```python
+from django_q.tasks import has_pending_run
+
+if has_pending_run('pending emails'):
+    ...
+```
+
+Called by the task itself it is `True`, because of its own run, unless it runs [inline](tasks.md#synchronous-testing). In a receiver of [pre_enqueue](signals.md) the run is not in the queue yet, so it does not count. It needs the schedules and the queue in the same database, so it does not work when [orm](configure.md#orm) selects another one. It does not see the runs that a version before `0.5.0` put in the queue.
+
+These guarantees were made for PostgreSQL, and tested on it.
+
 ## Arguments
 
 A schedule stores its arguments as text, in the syntax of Python literals: strings, bytes, numbers, tuples, lists, dicts, sets, booleans and `None`. Anything else would not be the same once read back, so `schedule()` raises `django_q.exceptions.ScheduleArgumentsError`, a `ValueError`, for a `UUID`, a `Decimal`, a `datetime`, an enum or a model instance. Pass a string or a primary key instead:
@@ -117,7 +176,7 @@ A schedule created through the admin or the model is not checked until it runs. 
 
 ## Errors
 
-Each schedule runs in a transaction of its own. When one of them can not run, because its arguments can not be read or because of any other error, only that one is skipped: the others of the same round are queued and saved. The one that failed stays due, so the scheduler tries it again every round and logs an `ERROR` each time, until it is fixed or deleted. Only without a connection to the database does the round end, for all of them:
+Each schedule runs in a transaction of its own. When one of them can not run, because its arguments can not be read or because of any other error, only that one is skipped: the others of the same round are queued and saved. The one that failed stays due, so the scheduler tries it again every round and logs an `ERROR` each time, until it is fixed or deleted:
 
 ```
 Could not create task from schedule [nightly report]: args can not be read: not Python literals
@@ -125,7 +184,9 @@ Could not create task from schedule [nightly report]: args can not be read: not 
 
 The record has the name of the schedule, or its id, with the type of the error and where it was raised. It has neither the message of the exception nor its traceback, as both can show the arguments.
 
-A schedule that another transaction has locked is left for the next round, about 30 seconds later.
+Only without a connection to the database does the round end, for all of them.
+
+When another transaction has a schedule locked, the scheduler goes on with the others and comes back to it at the end of the round. Then it waits up to 1 second for it, and up to 5 seconds for all of them. After that the schedule is left for the next round, about 30 seconds later, with a `WARNING` that has its name. A name that is armed without a pause, by transactions that together hold it all the time, can be left for later many times in a row: keep those transactions short.
 
 The search for the schedules to run is a function of its own, `django_q.scheduler.due_schedules()`. It runs every round and finds nothing most of the time, so a tracer can leave out what happens within it and still show the queries that queue the tasks.
 
@@ -146,7 +207,7 @@ Creates a schedule
 |---|---|---|
 | `func` | str | the function to schedule. Dotted strings only. |
 | `args` | | arguments for the scheduled function. |
-| `name` | str | An optional name for your schedule. |
+| `name` | str | An optional name for your schedule. [Unique](#names): a repeated one raises an `IntegrityError`. |
 | `hook` | str | optional result hook function. Dotted strings only. |
 | `schedule_type` | str | (O)nce, M(I)nutes, (H)ourly, (D)aily, (W)eekly, (BW) Biweekly, (M)onthly, (BM) Bimonthly, (Q)uarterly, (Y)early or (C)ron [`Schedule.TYPE`](#schedule-type) |
 | `minutes` | int | Number of minutes for the Minutes type. |
@@ -164,6 +225,37 @@ Creates a schedule
     `schedule()` raises a `TypeError` for any other key that is not an [option](tasks.md#q_options). A schedule that is already stored with one, or that was created through the admin or the model, still runs: the key is ignored and every run logs a `WARNING` with its name.
 
 Raises a [`ScheduleArgumentsError`](#arguments) when an argument can not be stored.
+
+<a id="arm_schedule"></a>
+### arm_schedule()
+
+```python
+arm_schedule(func, *args, name, on_existing='keep', **kwargs)
+```
+
+Makes sure that a schedule with this name is going to run. See [arming a schedule](#arming-a-schedule).
+
+| Parameter | Type | Description |
+|---|---|---|
+| `name` | str | The name of the schedule. Not optional. |
+| `on_existing` | str | What to do when there is one with this name: `'keep'`, `'replace'` or `'earliest'`. |
+
+It takes the other parameters of [`schedule()`](#schedule) too.
+
+**Returns:** a tuple with the [`Schedule`](#schedule-model) and what happened to it: `'created'`, `'kept'`, `'replaced'` or `'moved_earlier'`.
+
+<a id="has_pending_run"></a>
+### has_pending_run()
+
+```python
+has_pending_run(name)
+```
+
+| Parameter | Type | Description |
+|---|---|---|
+| `name` | str | The name of the schedule. |
+
+**Returns:** `True` when a schedule with this name has a run ahead: scheduled, in the queue or with a worker. See [pending runs](#pending-runs).
 
 <a id="schedule_arguments"></a>
 ### schedule_arguments()
@@ -190,7 +282,7 @@ A database model for task schedules.
 | Attribute | Description |
 |---|---|
 | `id` | Primary key |
-| `name` | A name for your schedule. Tasks created by this schedule will assume this or the primary key as their group id. |
+| `name` | A name for your schedule, [unique](#names) unless it is empty. Tasks created by this schedule will assume this or the primary key as their group id. |
 | `func` | The function to be scheduled |
 | `hook` | Optional hook function to be called after execution. |
 | `args` | Positional arguments for the function. |
@@ -204,6 +296,7 @@ A database model for task schedules.
 | `intended_date_kwarg` | Name of kwarg to pass intended schedule date. |
 | `next_run` | Datetime of the next scheduled execution. |
 | `task` | Id of the last task generated by this schedule. |
+| `revision` | How many times it was [armed](#arming-a-schedule), or `None`. |
 
 **Methods**
 

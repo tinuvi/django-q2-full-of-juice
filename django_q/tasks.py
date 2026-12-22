@@ -4,18 +4,22 @@
 from time import sleep, time
 
 # django
-from django.db import IntegrityError
+from django.conf import settings
+from django.db import IntegrityError, router, transaction
+from django.db.models import Value as SQLValue
 from django.utils import timezone
 
 # local
 from django_q.arguments import read_arguments, refuse_unreadable_arguments
 from django_q.brokers import get_broker
 from django_q.conf import Conf, logger
+from django_q.exceptions import ScheduleArgumentsError
 from django_q.humanhash import uuid
-from django_q.models import Schedule, Task
+from django_q.models import OrmQ, Schedule, Task
 from django_q.options import (
     OPTION_KEYS,
     SCHEDULE_OPTIONS,
+    Origin,
     link_options,
     refuse_unknown_options,
 )
@@ -24,11 +28,38 @@ from django_q.queues import Queue
 from django_q.signals import post_enqueue, pre_enqueue
 from django_q.signing import SignedPackage
 
+SAME_NAME = "A schedule with the same name already exists."
+# the constraint, which the database names in its error
+UNIQUE_NAME = "django_q_schedule_unique_name"
+ON_EXISTING = ("keep", "replace", "earliest")
+# Each one takes a schedule that is created and is gone again within moments. Without
+# an end, a transaction that can not see what others commit would never leave.
+ARM_ATTEMPTS = 5
+# what `replace` changes: all but the id, and the last task it created
+DEFINITION = (
+    "func",
+    "hook",
+    "args",
+    "kwargs",
+    "schedule_type",
+    "minutes",
+    "repeats",
+    "next_run",
+    "cron",
+    "cluster",
+    "intended_date_kwarg",
+)
+
 
 def async_task(func, *args, **kwargs):
     """Queue a task for the cluster."""
     keywords = kwargs.copy()
     q_options = keywords.pop("q_options", None) or {}
+    origin = None
+    if isinstance(q_options, dict) and isinstance(q_options.get("schedule"), Origin):
+        origin = q_options["schedule"]
+        # a copy: the dictionary belongs to the caller
+        q_options = {k: v for k, v in q_options.items() if k != "schedule"}
     refuse_unknown_options(q_options)
     # get an id
     tag = uuid()
@@ -45,6 +76,8 @@ def async_task(func, *args, **kwargs):
             task[key] = q_options[key]
         elif key in keywords:
             task[key] = keywords.pop(key)
+    if origin:
+        task["schedule"] = origin._asdict()
     # don't serialize the broker
     broker = task.pop("broker", None) or get_broker(task.get("cluster"))
     # overrides
@@ -68,7 +101,8 @@ def async_task(func, *args, **kwargs):
         if task.get("sync", False):
             return _sync(pack)
         # push it
-        enqueue_id = broker.enqueue(pack)
+        named = {"schedule_name": origin.name} if origin and origin.name else {}
+        enqueue_id = broker.enqueue(pack, **named)
         logger.info("Enqueued [%s] %s", broker.list_key, enqueue_id)
         logger.debug("Pushed %s", tag)
         return task["id"]
@@ -118,41 +152,172 @@ def schedule(func, *args, **kwargs):
     :return: the schedule object.
     :rtype: Schedule
     """
-    refuse_unknown_options(kwargs.get("q_options"), SCHEDULE_OPTIONS)
-    name = kwargs.pop("name", None)
-    hook = kwargs.pop("hook", None)
-    schedule_type = kwargs.pop("schedule_type", Schedule.ONCE)
-    minutes = kwargs.pop("minutes", None)
-    repeats = kwargs.pop("repeats", -1)
-    next_run = kwargs.pop("next_run", timezone.now())
-    cron = kwargs.pop("cron", None)
-    cluster = kwargs.pop("cluster", None)
-    intended_date_kwarg = kwargs.pop("intended_date_kwarg", None)
-    refuse_unreadable_arguments(args, kwargs)
-
-    # check for name duplicates instead of am unique constraint
-    if name and Schedule.objects.filter(name=name).exists():
-        raise IntegrityError("A schedule with the same name already exists.")
-
-    # create and return the schedule
-    s = Schedule(
-        name=name,
-        func=func,
-        hook=hook,
-        args=args,
-        kwargs=kwargs,
-        schedule_type=schedule_type,
-        minutes=minutes,
-        repeats=repeats,
-        next_run=next_run,
-        cron=cron,
-        cluster=cluster,
-        intended_date_kwarg=intended_date_kwarg,
-    )
+    s = _new_schedule(func, args, kwargs)
+    # the constraint of the database is what makes it unique. This spares the insert.
+    if s.name and Schedule.objects.filter(name=s.name).exists():
+        raise IntegrityError(SAME_NAME)
     # make sure we trigger validation
-    s.full_clean()
-    s.save()
+    _clean(s)
+    _insert(s)
     return s
+
+
+def arm_schedule(func, *args, name, on_existing="keep", **kwargs):
+    """
+    Make sure that a schedule with this name is going to run.
+
+    Once the transaction of the caller is committed there is a run in the future, and
+    it sees what the transaction wrote. The schedule stays locked until then: the
+    scheduler leaves it for later, and anyone else who arms the same name waits.
+
+    Takes the parameters of `schedule`, and:
+
+    :param str name: the name of the schedule. Not optional.
+    :param str on_existing: what to do when there is one with this name. `keep` leaves
+        it as it is, `replace` gives it the new definition, and `earliest` only
+        changes `next_run`, when the new one is earlier. One that is not going to run
+        is always replaced: with `repeats=0`, without a `next_run`, or with arguments
+        that can not be read.
+    :return: the schedule and what happened: `created`, `kept`, `replaced` or
+        `moved_earlier`.
+    :rtype: tuple(Schedule, str)
+    """
+    if on_existing not in ON_EXISTING:
+        raise ValueError(
+            f"on_existing has to be one of {', '.join(ON_EXISTING)}, "
+            f"not {on_existing!r}"
+        )
+    if not name:
+        raise ValueError("arm_schedule needs the name of the schedule")
+    new = _new_schedule(func, args, {**kwargs, "name": name})
+    _clean(new)
+    new.next_run = _as_stored(new.next_run)
+    if new.schedule_type == Schedule.CRON:
+        # what save() does to a new one, here also to compare or to replace
+        new.next_run = new.calculate_next_run()
+    if not _is_going_to_run(new):
+        raise ValueError("with repeats=0 the schedule would never run")
+    new.revision = 1
+
+    database = router.db_for_write(Schedule)
+    with transaction.atomic(using=database):
+        for _attempt in range(ARM_ATTEMPTS):
+            # Waits for whoever has it. When that is the scheduler, a schedule that
+            # was to run once is gone after the wait, and any other has its next run.
+            # no_key: the caller, and others at the same time, may have just stored
+            # something with a foreign key to it.
+            existing = (
+                Schedule.objects.using(database)
+                .select_for_update(no_key=True)
+                .filter(name=name)
+                .first()
+            )
+            if existing:
+                return existing, _arm_existing(existing, new, on_existing)
+            try:
+                _insert(new)
+                return new, "created"
+            except IntegrityError as error:
+                if str(error) != SAME_NAME:
+                    raise
+                # someone else created it in between: go back and lock that one
+                repeated = error
+    raise repeated
+
+
+def _arm_existing(existing, new, on_existing):
+    """Arm a schedule that is locked. Returns what happened to it."""
+    outcome = "kept"
+    changed = ()
+    if on_existing == "replace" or not _is_going_to_run(existing):
+        outcome = "replaced"
+        changed = DEFINITION
+    elif on_existing == "earliest" and new.next_run < existing.next_run:
+        outcome = "moved_earlier"
+        changed = ("next_run",)
+    # also when it is kept: a run that is going on must not end what was armed after it
+    existing.revision = (existing.revision or 0) + 1
+    for field in changed:
+        setattr(existing, field, getattr(new, field))
+    existing.save(update_fields=("revision", *changed))
+    return outcome
+
+
+def _is_going_to_run(s):
+    if s.repeats == 0 or s.next_run is None:
+        return False
+    try:
+        read_arguments(s)
+    except ScheduleArgumentsError:
+        # the scheduler tries and logs an error every round
+        return False
+    return True
+
+
+def _as_stored(moment):
+    """The same moment as it comes from the database, to compare one with the other."""
+    moment = Schedule._meta.get_field("next_run").get_prep_value(moment)
+    if not settings.USE_TZ and timezone.is_aware(moment):
+        moment = timezone.make_naive(moment, timezone.get_default_timezone())
+    return moment
+
+
+def _new_schedule(func, args, kwargs):
+    """An unsaved schedule, from the parameters of `schedule`."""
+    refuse_unknown_options(kwargs.get("q_options"), SCHEDULE_OPTIONS)
+    fields = {
+        "name": kwargs.pop("name", None),
+        "hook": kwargs.pop("hook", None),
+        "schedule_type": kwargs.pop("schedule_type", Schedule.ONCE),
+        "minutes": kwargs.pop("minutes", None),
+        "repeats": kwargs.pop("repeats", -1),
+        "next_run": kwargs.pop("next_run", timezone.now()),
+        "cron": kwargs.pop("cron", None),
+        "cluster": kwargs.pop("cluster", None),
+        "intended_date_kwarg": kwargs.pop("intended_date_kwarg", None),
+    }
+    refuse_unreadable_arguments(args, kwargs)
+    return Schedule(func=func, args=args, kwargs=kwargs, **fields)
+
+
+def _clean(s):
+    # Without the constraints: a repeated name is an IntegrityError here, also when
+    # someone else commits it at this moment.
+    s.full_clean(validate_constraints=False)
+
+
+def _insert(s):
+    try:
+        # in a savepoint, so that the transaction of the caller can go on
+        with transaction.atomic(using=router.db_for_write(Schedule, instance=s)):
+            s.save()
+    except IntegrityError as error:
+        if UNIQUE_NAME in str(error):
+            raise IntegrityError(SAME_NAME) from error
+        raise
+
+
+def has_pending_run(name):
+    """
+    Whether a schedule with this name has a run ahead: scheduled, in the queue or with
+    a worker. Within the task itself it is always true, because of its own run.
+
+    :param str name: the name of the schedule.
+    :rtype: bool
+    """
+    if not name:
+        raise ValueError("has_pending_run needs the name of a schedule")
+    database = router.db_for_write(Schedule)
+    scheduled = (
+        Schedule.objects.using(database)
+        .filter(name=name, next_run__isnull=False)
+        .exclude(repeats=0)
+    )
+    queued = OrmQ.objects.using(database).filter(schedule_name=name)
+    # A single statement, which sees one moment: with two, a run could go from one
+    # table to the other in between and be in none of them.
+    found = [rows.order_by().values_list(SQLValue(1)) for rows in (scheduled, queued)]
+    return found[0].union(found[1], all=True).exists()
 
 
 def schedule_arguments(schedule):

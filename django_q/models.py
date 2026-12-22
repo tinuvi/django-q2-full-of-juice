@@ -339,6 +339,13 @@ class Schedule(models.Model):
         help_text=_("Name of kwarg to pass intended schedule date"),
     )
 
+    revision = models.PositiveIntegerField(
+        null=True,
+        editable=False,
+        verbose_name=_("Revision"),
+        help_text=_("How many times it was armed. Null if never."),
+    )
+
     def calculate_next_run(self, next_run=None):
         # next run is always in UTC
         next_run = next_run or self.next_run
@@ -420,6 +427,17 @@ class Schedule(models.Model):
         verbose_name = _("Scheduled task")
         verbose_name_plural = _("Scheduled tasks")
         ordering = ["next_run"]
+        constraints = [
+            # schedules without a name, null or empty, are not in it
+            models.UniqueConstraint(
+                fields=["name"],
+                condition=models.Q(name__gt=""),
+                name="django_q_schedule_unique_name",
+                violation_error_message=_(
+                    "A schedule with the same name already exists."
+                ),
+            )
+        ]
 
 
 class OrmQ(models.Model):
@@ -436,6 +454,13 @@ class OrmQ(models.Model):
         null=True,
         verbose_name=_("Lock until"),
         help_text=_("Prevent any cluster from pulling until"),
+    )
+    schedule_name = models.CharField(
+        max_length=100,
+        null=True,
+        editable=False,
+        verbose_name=_("Schedule name"),
+        help_text=_("Name of the schedule that created it, if any"),
     )
 
     @cached_property
@@ -479,3 +504,11 @@ class OrmQ(models.Model):
         app_label = "django_q"
         verbose_name = _("Queued task")
         verbose_name_plural = _("Queued tasks")
+        indexes = [
+            # most of the queue has none, and costs nothing here
+            models.Index(
+                fields=["schedule_name"],
+                condition=models.Q(schedule_name__isnull=False),
+                name="django_q_ormq_schedule_name",
+            )
+        ]

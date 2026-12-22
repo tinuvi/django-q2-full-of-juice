@@ -1,5 +1,7 @@
+import random
 import traceback
 from multiprocessing.process import current_process
+from time import monotonic
 
 from django import core, db
 from django.apps.registry import apps
@@ -18,8 +20,9 @@ from django_q.brokers import Broker, get_broker
 from django_q.conf import Conf, logger
 from django_q.exceptions import ScheduleArgumentsError, TimeoutException
 from django_q.humanhash import humanize
+from django_q.locks import LockedByAnother, lock_within
 from django_q.models import Schedule
-from django_q.options import SCHEDULE_OPTIONS, drop_unknown_options
+from django_q.options import SCHEDULE_OPTIONS, Origin, drop_unknown_options
 from django_q.tasks import async_task, schedule_arguments
 from django_q.utils import (
     close_old_django_connections,
@@ -30,6 +33,11 @@ from django_q.utils import (
 # how many lines of code to log from each end of a traceback
 FRAMES = 10
 
+# Seconds to wait for a schedule that someone else has locked, and for all of them in
+# one round, as the sentinel does nothing else in the meantime
+WAIT = 1
+WAIT_IN_A_ROUND = 5
+
 
 def scheduler(broker: Broker = None):
     """
@@ -39,11 +47,60 @@ def scheduler(broker: Broker = None):
         broker = get_broker()
     close_old_django_connections()
     try:
-        for pk in due_schedules():
-            if not _run_schedule(pk, broker):
-                break
+        _run_due_schedules(broker)
     except Exception:
         logger.exception("Could not create task from schedule")
+
+
+def _run_due_schedules(broker: Broker):
+    locked = []
+    patience = Patience(0)
+    for pk in due_schedules():
+        try:
+            if not _run_schedule(pk, broker, patience):
+                return
+        except LockedByAnother:
+            # after the others, so that they do not wait for it too
+            locked.append(pk)
+    # In no order. With the most overdue first, the ones that are locked for long would
+    # use up the time of every round, and the ones behind them would never run.
+    random.shuffle(locked)
+    patience = Patience(WAIT_IN_A_ROUND)
+    for pk in locked:
+        try:
+            if not _run_schedule(pk, broker, patience):
+                return
+        except LockedByAnother:
+            # not a failure: it is still due, and there is another round soon
+            schedules = Schedule.objects.using(_database()).filter(pk=pk)
+            logger.warning(
+                "Schedule [%s] is locked by another transaction, leaving it for the "
+                "next round",
+                schedules.values_list("name", flat=True).first() or pk,
+            )
+
+
+class Patience:
+    """How long a round can still wait for the locks of others."""
+
+    def __init__(self, seconds):
+        self.left = seconds
+
+    def lock(self, schedules):
+        """
+        The first of these schedules, locked. None when there is none any more: another
+        scheduler has run it, or someone has changed it.
+        """
+        s = schedules.select_for_update(skip_locked=True).first()
+        if s is not None or not schedules.exists():
+            return s
+        if self.left <= 0:
+            raise LockedByAnother
+        started = monotonic()
+        try:
+            return lock_within(min(WAIT, self.left), schedules)
+        finally:
+            self.left -= monotonic() - started
 
 
 def due_schedules():
@@ -75,12 +132,12 @@ def _due(schedules):
     )
 
 
-def _run_schedule(pk, broker: Broker):
+def _run_schedule(pk, broker: Broker, patience: Patience):
     """
     Run one schedule, so that its failure is only its own. Returns False when there is
     no point in going on to the next one.
     """
-    failure = _try_to_run(pk, broker)
+    failure = _try_to_run(pk, broker, patience)
     if failure is None:
         return True
     label, problem, lost_connection = failure
@@ -93,7 +150,7 @@ def _run_schedule(pk, broker: Broker):
     return not lost_connection
 
 
-def _try_to_run(pk, broker: Broker):
+def _try_to_run(pk, broker: Broker, patience: Patience):
     """
     Run one schedule in a transaction of its own. When it fails, returns its label,
     what happened and whether there is no connection.
@@ -105,15 +162,8 @@ def _try_to_run(pk, broker: Broker):
         with db.transaction.atomic(using=database):
             connection = db.connections[database]
             connected_to = connection.connection
-            # Another scheduler may have run it after the search, hence the same
-            # conditions again. Locked, it is being run or changed: leave it for the
-            # next round, as waiting would hold the sentinel.
-            s = (
-                _due(Schedule.objects.using(database))
-                .select_for_update(skip_locked=True)
-                .filter(pk=pk)
-                .first()
-            )
+            # the same conditions again, as it may have changed since the search
+            s = patience.lock(_due(Schedule.objects.using(database)).filter(pk=pk))
             if s is None:
                 return None
             label = s.name or s.id
@@ -125,6 +175,8 @@ def _try_to_run(pk, broker: Broker):
                 return label, str(e), False
             _create_task(s, args, kwargs, broker)
         return None
+    except LockedByAnother:
+        raise
     except (Exception, TimeoutException) as e:
         # Lost after the schedule was read, its own task may be the reason, and then it
         # would be every round. Go on: if the database is gone, the next one tells.
@@ -162,8 +214,9 @@ def _describe(e):
 
 def _create_task(s, args, kwargs, broker: Broker):
     """Send the task of a schedule to the cluster, and set up its next run."""
+    pk, label = s.pk, s.name or s.id
     q_options = kwargs.get("q_options") or {}
-    drop_unknown_options(q_options, "schedule", s.name or s.id, SCHEDULE_OPTIONS)
+    drop_unknown_options(q_options, "schedule", label, SCHEDULE_OPTIONS)
     # not an option of async_task, only a way to name the cluster
     broker_name = q_options.pop("broker_name", None)
     if s.intended_date_kwarg:
@@ -193,8 +246,15 @@ def _create_task(s, args, kwargs, broker: Broker):
     q_options["cluster"] = s.cluster or q_options.get("cluster", broker_name)
     if q_options["cluster"] is None or q_options["cluster"] == Conf.CLUSTER_NAME:
         q_options["broker"] = broker
-    q_options["group"] = q_options.get("group", s.name or s.id)
+    q_options["group"] = q_options.get("group", label)
+    q_options["schedule"] = Origin(pk, s.name, s.revision)
     kwargs["q_options"] = q_options
+    schedules = Schedule.objects.using(_database()).filter(pk=pk)
+    # Before the task is created. In sync mode it runs within the call, and it may arm
+    # its own schedule, as may a receiver of the signals. They have to find what this
+    # run leaves behind: the next one, or none with repeats=0.
+    once = s.schedule_type == s.ONCE
+    schedules.update(next_run=s.next_run, repeats=0 if once else s.repeats)
     s.task = async_task(s.func, *args, **kwargs)
     # log it
     if not s.task:
@@ -205,7 +265,7 @@ def _create_task(s, args, kwargs, broker: Broker):
             )
             % {
                 "process_name": current_process().name,
-                "schedule": s.name or s.id,
+                "schedule": label,
             }
         )
     else:
@@ -217,11 +277,15 @@ def _create_task(s, args, kwargs, broker: Broker):
             % {
                 "process_name": current_process().name,
                 "task_name": humanize(s.task),
-                "schedule": s.name or s.id,
+                "schedule": label,
             }
         )
+    if not schedules.filter(revision=s.revision).exists():
+        # armed again, or deleted, within the call: that is the last word
+        schedules.update(task=s.task)
+        return
     # default behavior is to delete a ONCE schedule
-    if s.schedule_type == s.ONCE:
+    if once:
         if s.repeats < 0:
             s.delete()
             return
