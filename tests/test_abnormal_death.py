@@ -1586,6 +1586,38 @@ class QclusterCommandExitCodeTests(RealClusterTestCase):
         self.assert_exits_in_time(runner, 0)
         self.assert_all_gone(stat)
 
+    def assert_exits_with_0_when_it_dies_during_the_stop(self, victim):
+        self.buffer_logs()
+        runner = self.start_qcluster_command()
+        self.idle_worker(runner)
+        self.run_task("time.sleep", 60)
+        self.stat(runner, lambda stat: self.broker.lock_size() == 1)
+        # taken from the broker, and a moment later by the worker
+        time.sleep(0.5)
+
+        os.kill(runner.pid, signal.SIGTERM)
+        stat = self.stat(runner, lambda stat: stat.status == Conf.STOPPING)
+        # the guard loop is over: the stop procedure starts with the pusher
+        self.assertTrue(wait_until(lambda: not is_running(stat.pusher), 10))
+        os.kill(victim(stat), signal.SIGKILL)
+
+        # a stop was requested, so nobody has to start the cluster again
+        self.assert_exits_in_time(runner, 0)
+        self.assert_all_gone(stat)
+        self.assertRegex(
+            self.logs(),
+            r"CRITICAL .+ died \(exit code -9, SIGKILL\), stopping the "
+            r"cluster with exit code 70",
+        )
+
+    def test_exits_with_0_when_a_worker_dies_during_the_stop(self):
+        self.assert_exits_with_0_when_it_dies_during_the_stop(
+            lambda stat: stat.workers[0]
+        )
+
+    def test_exits_with_0_when_the_monitor_dies_during_the_stop(self):
+        self.assert_exits_with_0_when_it_dies_during_the_stop(lambda stat: stat.monitor)
+
     def assert_exits_with_1_when_the_sentinel_ends_before_it_is_up(self):
         patcher = mock.patch.object(
             type(self.broker), "ping", side_effect=ConnectionError("unreachable")

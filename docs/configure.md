@@ -255,6 +255,7 @@ With this option enabled the `qcluster` command reports how the cluster ended:
 | Situation | Exit code |
 |---|---|
 | Stopped by `SIGTERM` or `SIGINT`, even when the signal also reached the sentinel | `0` |
+| Abnormal death of a process during such a stop: the sentinel ends at once and logs `70`, but the stop was requested, so nothing has to start the cluster again | `0` |
 | Abnormal death of a worker, the pusher or the monitor | `70` |
 | The sentinel itself ended without being asked to | Its exit code, or `128` plus the signal number when a signal killed it |
 
