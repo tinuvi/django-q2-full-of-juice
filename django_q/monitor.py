@@ -233,7 +233,7 @@ def save_cached(task, broker: Broker):
                         task["chain"],
                         group=group,
                         cached=task["cached"],
-                        sync=task["sync"],
+                        sync=task.get("sync", False),
                         broker=broker,
                     )
                 finally:

@@ -15,7 +15,7 @@ Projects coming from `0.4.0` keep their behaviour without changing any setting, 
 ### Fixed
 - `async_task` no longer removes `task_name` from the `q_options` dictionary of the caller. Using the same dictionary for a second task lost the name.
 - A chain goes on after a link that succeeded and is not saved, because of `save=False` or of a negative `save_limit`. It used to end there, without any error.
-- A task queued with a `chain` and no `group` no longer ends the monitor with a `KeyError`.
+- A task queued with a `chain` and no `group` no longer ends the monitor with a `KeyError`. With `cached` and a `group`, and no `sync`, its result is no longer lost.
 - `async_iter` and `Iter` pass the keyword arguments of the function on when the options come in `q_options`. They were dropped. The `q_options` dictionary of the caller is no longer changed.
   - The options given as keywords next to `q_options` were dropped too, and now count, as in `async_task`. With `async_iter(f, args, q_options={"timeout": 9}, cached=60)` the result is now in the cache and not in the database, and with `sync=True` the tasks run inline. The same goes for the `cached`, `sync` and `broker` of `Iter`.
   - `broker=None` stands for the default broker instead of raising an `AttributeError`.

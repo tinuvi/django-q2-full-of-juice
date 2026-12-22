@@ -84,6 +84,15 @@ class ChainOfUnsavedTasksTests(TransactionTestCase):
 
         self.assertEqual([task.result for task in Success.objects.all()], [2])
 
+    def test_a_cached_chain_given_to_async_task_does_not_need_sync(self):
+        async_task(
+            "math.floor", 1.5, chain=[("math.floor", (2.5,))], cached=30, group="a"
+        )
+        with self.assertNoLogs("django-q", "ERROR"):
+            run_the_queue()
+        (link,) = queued()
+        self.assertEqual((link["args"], link["cached"]), ((2.5,), 30))
+
     def test_the_chain_goes_on_when_no_success_is_saved(self):
         calls = []
         chain = Chain(sync=True)
