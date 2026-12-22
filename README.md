@@ -118,6 +118,7 @@ See the [package documentation](https://github.com/tinuvi/opentelemetry-instrume
 - Dropped support for Disque (hasn't been updated in a long time)
 - Dropped Redis, Arrow and Blessed dependencies
 - Supports the Django ORM broker only: the Redis, IronMQ, Amazon SQS and MongoDB brokers were removed, use upstream [django-q2](https://github.com/django-q2/django-q2) if you need one of them
+- Available in English only: the translations were removed
 - Updated all current dependencies
 - Added tests for Django 4.x and 5.x
 - Improved admin area
