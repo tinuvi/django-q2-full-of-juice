@@ -67,7 +67,8 @@ def in_thread(target):
 class ScheduleRowsTestCase(TransactionTestCase):
     def setUp(self):
         self.broker = get_broker()
-        self.overdue = timezone.now() - timedelta(hours=1)
+        # an hourly one is not due again while the test runs
+        self.overdue = timezone.now() - timedelta(minutes=30)
 
     def due(self, name=None, **fields):
         # one after the other, so that the order of the round is known
