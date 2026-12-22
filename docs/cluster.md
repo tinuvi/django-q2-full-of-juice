@@ -129,6 +129,50 @@ stopasgroup = true
 
 Supervisor's `stopasgroup` will ensure that the single process doesn't leave orphan process on stop or restart.
 
+<a id="health_checks"></a>
+## Health checks
+
+Set [heartbeat_file](configure.md#heartbeat_file) to have the sentinel update the date of a file for as long as it is alive:
+
+```python
+Q_CLUSTER = {
+    'name': 'myproject',
+    'heartbeat_file': '/tmp/qcluster.heartbeat',
+}
+```
+
+A probe then only needs a shell. This one succeeds when the file was updated within the last minute, and fails when it is older or does not exist:
+
+```bash
+test -n "$(find /tmp/qcluster.heartbeat -mmin -1)"
+```
+
+The file does not exist until the cluster is up, so the probe fails while it starts. Give it that time with a startup probe:
+
+```yaml
+# Kubernetes
+startupProbe:
+  exec:
+    command: ["sh", "-c", 'test -n "$(find /tmp/qcluster.heartbeat -mmin -1)"']
+  periodSeconds: 5
+  failureThreshold: 24
+livenessProbe:
+  exec:
+    command: ["sh", "-c", 'test -n "$(find /tmp/qcluster.heartbeat -mmin -1)"']
+  periodSeconds: 30
+```
+
+or, in a `Dockerfile`, with a start period:
+
+```dockerfile
+HEALTHCHECK --start-period=2m CMD test -n "$(find /tmp/qcluster.heartbeat -mmin -1)"
+```
+
+!!! note
+    Do not make the probe much stricter than a minute, and keep it well above [guard_cycle](configure.md#guard_cycle). The sentinel also runs the scheduler and replaces workers between two updates, which a slow database can hold for some seconds.
+
+The file tells that the sentinel is alive, not that tasks are being processed. Enable [exit_on_abnormal_death](configure.md#exit_on_abnormal_death) for the failure the sentinel can not recover from.
+
 ## Reference
 
 ### Cluster

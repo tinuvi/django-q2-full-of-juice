@@ -116,6 +116,7 @@ python manage.py qmemory --workers --run-once
 
 Combined with the `max_rss` setting (see [configure](configure.md)), this helps you spot and cap leaky tasks.
 
+<a id="status"></a>
 ## Status
 
 You can check the status of your clusters straight from your code with the `Stat` class:
@@ -131,6 +132,10 @@ cluster_id = 1234
 stat = Stat.get(cluster_id)
 print(stat.status, stat.workers)
 ```
+
+The status of a cluster that is gone stays in the cache for 10 seconds plus two [guard cycles](configure.md#guard_cycle), 11 seconds by default.
+
+For a liveness probe use a [heartbeat file](cluster.md#health_checks) instead, which can be read without loading Django.
 
 ## Reference
 

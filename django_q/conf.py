@@ -181,6 +181,10 @@ class Conf:
     # Guard loop sleep in seconds. Should be between 0 and 60 seconds.
     GUARD_CYCLE = conf.get("guard_cycle", 0.5)
 
+    # Path of a file whose date the sentinel updates in every guard cycle, for
+    # probes that can not afford to load Django. Off by default.
+    HEARTBEAT_FILE = conf.get("heartbeat_file", None)
+
     # Exit the whole cluster with a non-zero code when a worker, the pusher or the
     # monitor dies abnormally, instead of reincarnating it over queues the dead
     # process may have left unusable. Meant for a supervisor that restarts the cluster.

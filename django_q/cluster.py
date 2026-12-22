@@ -8,6 +8,7 @@ import sys
 import threading
 import uuid
 from multiprocessing import Event, Process, Value, current_process
+from queue import Full
 from time import monotonic, sleep
 
 # Django
@@ -34,6 +35,7 @@ from django_q.conf import (
     psutil,
     setproctitle,
 )
+from django_q.heartbeat import Heartbeat
 from django_q.humanhash import humanize
 from django_q.monitor import monitor
 from django_q.pusher import pusher
@@ -275,6 +277,7 @@ class Sentinel:
         self.event_out = Event()
         self.monitor = None
         self.pusher = None
+        self.heartbeat = Heartbeat(Conf.HEARTBEAT_FILE)
         if start:
             self.start()
 
@@ -283,6 +286,8 @@ class Sentinel:
         return self.broker.list_key if self.broker else "--"
 
     def start(self):
+        # first of all: a leftover must not outlive a cluster that fails to start
+        self.heartbeat.prepare()
         self.broker.ping()
         self.spawn_cluster()
         self.guard()
@@ -544,6 +549,11 @@ class Sentinel:
         if psutil and Conf.CPU_AFFINITY:
             set_cpu_affinity(Conf.CPU_AFFINITY, [w.pid for w in self.pool])
 
+    def report(self):
+        """Tells that the sentinel is alive, and what the cluster is doing."""
+        self.heartbeat.beat()
+        Stat(self).save()
+
     def guard(self):
         logger.info(
             _("%(name)s guarding cluster %(cluster_name)s")
@@ -554,7 +564,7 @@ class Sentinel:
             }
         )
         self.start_event.set()
-        Stat(self).save()
+        self.report()
         logger.info(
             _("Q Cluster %(cluster_name)s running.")
             % {
@@ -581,7 +591,7 @@ class Sentinel:
                 counter = 0
                 scheduler(broker=self.broker)
             # Save current status
-            Stat(self).save()
+            self.report()
             sleep(cycle)
         self.stop()
 
@@ -637,7 +647,7 @@ class Sentinel:
         self.reincarnate(process)
 
     def stop(self):
-        Stat(self).save()
+        self.report()
         name = current_process().name
         logger.info(_("%(name)s stopping cluster processes") % {"name": name})
         # a death the guard loop did not get to see
@@ -647,14 +657,14 @@ class Sentinel:
         # Wait for it to stop
         while self.pusher.is_alive():
             sleep(0.1)
-            Stat(self).save()
+            self.report()
         self.exit_on_death_while_stopping()
         # Put poison pills in the queue
         for __ in range(len(self.pool)):
-            self.task_queue.put("STOP")
+            self.put_while_reporting(self.task_queue, "STOP")
         self.task_queue.close()
         # wait for the task queue to empty
-        self.task_queue.join_thread()
+        self.join_while_reporting(self.task_queue)
         # Wait for all the workers to exit
         while len(self.pool):
             self.exit_on_death_while_stopping()
@@ -662,12 +672,12 @@ class Sentinel:
                 if not p.is_alive():
                     self.pool.remove(p)
             sleep(0.1)
-            Stat(self).save()
+            self.report()
         # Finally stop the monitor
         self.result_queue.put("STOP")
         self.result_queue.close()
         # Wait for the result queue to empty
-        self.result_queue.join_thread()
+        self.join_while_reporting(self.result_queue)
         logger.info(_("%(name)s waiting for the monitor.") % {"name": name})
         # Wait for everything to close or time out
         count = 0
@@ -675,10 +685,33 @@ class Sentinel:
             self.timeout = 30
         while self.status() == Conf.STOPPING and count < self.timeout * 10:
             sleep(0.1)
-            Stat(self).save()
+            self.report()
             count += 1
         # Final status
-        Stat(self).save()
+        self.report()
+
+    def put_while_reporting(self, queue, item):
+        """
+        Puts the item in the queue. A queue that is at its limit has no room for
+        it until a worker is done with its task, which can take minutes.
+        """
+        while True:
+            try:
+                return queue.put(item, timeout=0.1)
+            except Full:
+                self.exit_on_death_while_stopping()
+                self.report()
+
+    def join_while_reporting(self, queue):
+        """
+        Waits until everything put in the queue is in its pipe. A full pipe takes
+        nothing more until whoever reads it is done with a task or a result.
+        """
+        feeder = getattr(queue, "_thread", None)
+        while feeder is not None and feeder.is_alive():
+            feeder.join(0.1)
+            self.report()
+        queue.join_thread()
 
 
 def set_cpu_affinity(n: int, process_ids: list, actual: bool = not Conf.TESTING):

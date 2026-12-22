@@ -1,3 +1,4 @@
+import math
 import socket
 from typing import Union
 
@@ -6,6 +7,10 @@ from django.utils import timezone
 from django_q.brokers import Broker, get_broker
 from django_q.conf import Conf, logger
 from django_q.signing import BadSignature, SignedPackage
+
+# Seconds a status stays valid on top of two guard cycles. Starting a process can
+# hold the sentinel for some seconds, and it is not gone because of that.
+STAT_GRACE = 10
 
 
 class Status:
@@ -68,9 +73,18 @@ class Stat(Status):
         """
         return f"{Conf.Q_STAT}:{cluster_id}"
 
+    @staticmethod
+    def validity() -> int:
+        """
+        :return: seconds after which a status that was not renewed is dropped
+        """
+        return STAT_GRACE + math.ceil(2 * Conf.GUARD_CYCLE)
+
     def save(self):
         try:
-            self.broker.set_stat(self.key, SignedPackage.dumps(self, True), 3)
+            self.broker.set_stat(
+                self.key, SignedPackage.dumps(self, True), self.validity()
+            )
         except Exception as e:
             logger.error(e)
 
