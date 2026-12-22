@@ -78,7 +78,7 @@ class StopWithTasksTests(RealClusterTestCase):
         self.patch_conf(GUARD_CYCLE=0.1, RECYCLE=1)
 
     def stop_while_busy(
-        self, waiting, payload=None, seconds=1.5, waiting_seconds=0, **options
+        self, waiting, payload=None, seconds=3, waiting_seconds=0, **options
     ):
         """
         Stops a cluster whose workers are all in a task, with others waiting. Returns
@@ -149,9 +149,10 @@ class StopWithTasksTests(RealClusterTestCase):
         self.patch_conf(QUEUE_LIMIT=16, WORKERS=4)
         started = time.monotonic()
 
-        self.assert_every_task_runs(waiting=12, waiting_seconds=1)
+        self.assert_every_task_runs(waiting=12, waiting_seconds=1, seconds=4)
 
-        self.assertLess(time.monotonic() - started, 9)
+        # 4 seconds and then 3, instead of 12
+        self.assertLess(time.monotonic() - started, 14)
 
     def test_an_idle_worker_is_killed_and_the_other_recycles(self):
         """The idle one had the lock of the queue: whoever takes its place waits."""
