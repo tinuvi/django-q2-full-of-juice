@@ -4,7 +4,7 @@ All notable changes to this project will be documented in this file.
 The format is based on [Keep a Changelog](https://keepachangelog.com/en/1.0.0/),
 and this project adheres to [Semantic Versioning](https://semver.org/spec/v2.0.0.html).
 
-## [0.5.0](https://github.com/tinuvi/django-q2-full-of-juice/tree/0.5.0) (unreleased)
+## [0.5.0](https://github.com/tinuvi/django-q2-full-of-juice/tree/0.5.0) (2026-12-22)
 
 Projects coming from `0.4.0` keep their behaviour without changing any setting, except for what is marked as **Breaking** below.
 
@@ -31,7 +31,7 @@ Projects coming from `0.4.0` keep their behaviour without changing any setting, 
 - **Breaking:** `schedule()` raises a `ScheduleArgumentsError` for an argument that would not be the same once stored and read back, such as a `UUID`, a `Decimal`, a `datetime` or an enum. It used to store a text that the scheduler could not read.
 - **Breaking:** a schedule whose `kwargs` can not be read no longer runs without them: it is an error. The same goes for what used to be dropped in silence, as the `1` in `1, a=2`.
 - **Breaking:** the `enqueue` method of the broker has a new optional argument, `schedule_name`, and the scheduler passes it on for a schedule with a name. It only matters to a project that starts a `Cluster` with a broker class of its own: if that class overrides `enqueue` without this argument, a schedule with a name is not queued, stays due and is logged every round. Accept the argument and pass it to the method of the parent class. `manage.py qcluster` always uses the ORM broker.
-- One schedule that can not run no longer stops the others. Each one runs in a transaction of its own, instead of one for the whole round, and the one that failed is skipped, stays due and is logged every round. The round only ends early when there is no connection to the database.
+- One schedule that can not run no longer stops the others. Each one runs in a transaction of its own, instead of one for the whole round, and the one that failed is skipped, stays due and is logged every round. The round only ends early when there is no connection to the database, or when the cluster is told to stop.
   - The `ERROR` of a schedule that failed still starts with `Could not create task from schedule`, followed by its name or id, the type of the error and where it was raised. It no longer has the message of the exception nor `exc_info`: both can show the arguments of the schedule, which can be personal data.
   - For a schedule locked by another transaction the scheduler waits up to 1 second, and up to 5 in a round, after it has gone through the others. Then it leaves it for the next round, with a `WARNING`. It used to wait without a limit, and the sentinel with it.
   - A round with thousands of schedules due takes longer than in `0.4.0`, three to four times as long when the database is some milliseconds away, because each one has its own transaction. Between one schedule and the next, the sentinel now does the work of a guard cycle when it is time for one: it replaces the processes that are gone, and renews the status of the cluster and the [heartbeat file](https://tinuvi.github.io/django-q2-full-of-juice/configure/#heartbeat_file). A request to stop no longer waits for the end of the round either, and the schedules that are left stay due.
