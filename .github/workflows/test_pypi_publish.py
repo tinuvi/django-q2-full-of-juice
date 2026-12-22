@@ -1,4 +1,5 @@
 import json
+import re
 import shlex
 import subprocess
 import urllib.request
@@ -13,7 +14,7 @@ def execute_command(command: list[str] | str, path=None) -> str:
 
     subprocess_params = {"capture_output": True, "encoding": "utf8", "cwd": str(path)}
     if type(command) is not str:
-        return subprocess.run(command, **subprocess_params).stdout
+        return subprocess.run(command, check=True, **subprocess_params).stdout
     else:
         process_list = list()
         previous_process = None
@@ -41,24 +42,38 @@ def execute_command(command: list[str] | str, path=None) -> str:
         return result
 
 
-def increase_version_to_test_pypi(path=None):
-    result = execute_command(["poetry", "version", "prerelease"], path=path)
-    print(result.strip())
-    new_version = execute_command(["poetry", "version", "-s"], path=path).strip()
-    return new_version
+def set_version(version, path=None):
+    """Takes a version or a rule of poetry, such as `prerelease`."""
+    print(execute_command(["poetry", "version", version], path=path).strip())
+    return execute_command(["poetry", "version", "-s"], path=path).strip()
 
 
-def version_exists_on_test_pypi(package_name, version):
+def versions_on_test_pypi(package_name):
     url = f"https://test.pypi.org/pypi/{package_name}/json"
     try:
         with urllib.request.urlopen(url) as response:
             data = json.loads(response.read().decode())
-            return version in data.get("releases", {})
+            return set(data.get("releases", {}))
     except urllib.error.HTTPError:
-        return False
+        return set()
 
 
-def publish_test_pypi(number_of_tries=20, path=None):
+def next_free_version(prerelease, published):
+    """
+    The one after the last that was published with the same prefix: `1.10.1a19` for
+    `1.10.1a0` when there is a `1.10.1a18`. A gap is not free, since the name of a file
+    that was deleted can not be used again.
+    """
+    prefix, number = re.fullmatch(r"(.*?)(\d+)", prerelease).groups()
+    used = [
+        int(version.removeprefix(prefix))
+        for version in published
+        if re.fullmatch(re.escape(prefix) + r"\d+", version)
+    ]
+    return f"{prefix}{max([int(number) - 1, *used]) + 1}"
+
+
+def publish_test_pypi(path=None):
     first_command = "yes"
     second_command = "poetry publish --build --repository testpypi"
     command_to_publish = "|".join([first_command, second_command])
@@ -66,16 +81,15 @@ def publish_test_pypi(number_of_tries=20, path=None):
     version_output = execute_command(["poetry", "version"], path=path).strip()
     package_name, current_version = version_output.rsplit(" ", 1)
 
-    for _ in range(number_of_tries):
-        if version_exists_on_test_pypi(package_name, current_version):
-            print(f"Version {current_version} already exists on TestPyPI, bumping...")
-            current_version = increase_version_to_test_pypi(path=path)
-            continue
+    if current_version in versions_on_test_pypi(package_name):
+        print(f"Version {current_version} already exists on TestPyPI, bumping...")
+        prerelease = set_version("prerelease", path=path)
+        # asked again: another pull request may have published in the meantime
+        published = versions_on_test_pypi(package_name)
+        current_version = set_version(
+            next_free_version(prerelease, published), path=path
+        )
 
-        print(f"Publishing version: {current_version}")
-        result = execute_command(command_to_publish, path=path)
-        print(f"Received result from pypi: {result}")
-        return
-
-    print("Could not upload the package after all retries")
-    exit(1)
+    print(f"Publishing version: {current_version}")
+    result = execute_command(command_to_publish, path=path)
+    print(f"Received result from pypi: {result}")
