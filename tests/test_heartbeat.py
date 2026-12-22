@@ -597,8 +597,9 @@ class TimeoutOfTheGuardTests(SentinelUnitTestCase):
         return replaced_after[0] if replaced_after else None
 
     def test_a_stuck_worker_is_replaced_after_its_timeout_and_never_before(self):
-        rounds = ((1, 0.01), (200, 0.05))
-        for timeout in (57, 60, 600):
+        # one that is over at once, and one that takes longer than most timeouts
+        rounds = ((1, 0.01), (10_000, 0.01))
+        for timeout in (57, 60, 300):
             for guard_cycle in (0.1, 0.2, 0.3, 0.5, 0.7, 2, 5, 7, 10, 15, 30, 45):
                 for schedules, seconds_each in rounds:
                     with self.subTest(
@@ -611,7 +612,10 @@ class TimeoutOfTheGuardTests(SentinelUnitTestCase):
                         self.assertIsNotNone(seconds, "it is never replaced")
                         # the timer is a 32 bits float
                         self.assertGreater(seconds, timeout + self.BUFFER - 0.1)
-                        self.assertLess(seconds, 1.5 * timeout + 2 * guard_cycle)
+                        self.assertLess(
+                            seconds,
+                            1.25 * (timeout + self.BUFFER) + 2 * guard_cycle,
+                        )
 
 
 class StatValidityTests(TransactionTestCase):

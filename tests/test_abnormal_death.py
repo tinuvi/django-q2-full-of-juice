@@ -640,18 +640,31 @@ class CheckWorkerTests(SentinelUnitTestCase):
         self.assertIsNone(worker.handover_seen)
         self.reincarnated.assert_not_called()
 
-    def test_the_timer_of_a_busy_worker_stops_at_zero(self):
-        """Below it the worker would look as if it had no timeout."""
-        worker = self.add_worker(alive=True, timer=3)
+    def test_a_worker_whose_time_is_up_is_reincarnated_in_the_next_check(self):
+        for timer in (5, 4, 3, 2.5):
+            with self.subTest(timer=timer):
+                self.reincarnated.reset_mock()
+                worker = self.add_worker(alive=True, timer=timer)
 
-        self.sentinel.check_worker(worker, 5)
+                self.sentinel.check_worker(worker, 5)
+                self.reincarnated.assert_not_called()
 
-        self.assertEqual(worker.timer.value, 0)
-        self.reincarnated.assert_not_called()
+                self.sentinel.check_worker(worker, 5)
+                self.reincarnated.assert_called_once_with(worker)
 
-        self.sentinel.check_worker(worker, 5)
+    def test_the_guard_does_not_write_how_a_worker_left(self):
+        """A task that calls sys.exit() ends its worker with 0, as a timeout does."""
+        for timer in (5, 4, 3, 2.5):
+            with self.subTest(timer=timer):
+                worker = self.add_worker(alive=True, timer=timer)
+                self.sentinel.check_worker(worker, 5)
 
-        self.reincarnated.assert_called_once_with(worker)
+                worker.alive, worker.exitcode = False, 0
+
+                self.assertEqual(
+                    self.sentinel.worker_exit_reason(worker),
+                    cluster_module.WORKER_DEATH,
+                )
 
     def test_idle_worker_is_left_alone(self):
         worker = self.add_worker(alive=True, timer=-1)

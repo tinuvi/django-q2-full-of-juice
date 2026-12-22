@@ -209,7 +209,7 @@ Could not create task from schedule [nightly report]: args can not be read: not 
 
 The record has the name of the schedule, or its id, with the type of the error and where it was raised. It has neither the message of the exception nor its traceback, as both can show the arguments.
 
-Only without a connection to the database does the round end, for all of them. It also ends when the cluster is told to stop. The schedules that are left stay due, and the next cluster runs them.
+The round only ends early, for all of them, without a connection to the database or when the cluster is told to stop. The schedules that are left stay due, and the next round runs them, or the next cluster.
 
 When another transaction has a schedule locked, the scheduler goes on with the others and comes back to it at the end of the round. Then it waits up to 1 second for it, and up to 5 seconds for all of them. After that the schedule is left for the next round, about 30 seconds later, with a `WARNING` that has its name. A name that is armed without a pause, by transactions that together hold it all the time, can be left for later many times in a row: keep those transactions short.
 

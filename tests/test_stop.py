@@ -26,6 +26,7 @@ class ReplaceWorkersTests(SentinelUnitTestCase):
         read_its_pill = {"exitcode": 0, "timer": -1}
         failed = {"exitcode": 1, "timer": 30}
         killed = {"exitcode": -signal.SIGKILL, "timer": 30}
+        never_started = {"exitcode": None, "timer": -1}
         cases = (
             # the pool, which of them are replaced, and which are gone for good
             ([alive, recycled, timed_out], [1, 2], []),
@@ -33,6 +34,7 @@ class ReplaceWorkersTests(SentinelUnitTestCase):
             ([failed, recycled], [1], [0]),
             # the queue may be locked, and a new worker would wait for good
             ([recycled, killed], [], [0, 1]),
+            ([recycled, never_started], [0], [1]),
             ([], [], []),
         )
         for pool, replaced, gone in cases:

@@ -57,6 +57,10 @@ STOP_REQUEST_GRACE = 0.5
 # Seconds between two rounds of the scheduler
 SCHEDULER_INTERVAL = 30
 
+# What the guard leaves in the timer of a worker whose time is up. Not 0, nor less: that
+# is for the worker to write, and tells how it left
+TIME_IS_UP = 2**-10
+
 # Seconds the guard waits for a worker's timer lock before moving on
 TIMER_LOCK_ACQUIRE_TIMEOUT = 0.1
 
@@ -521,7 +525,8 @@ class Sentinel:
         each worker of the pool. Returns the ones that are gone for good.
         """
         gone = [process for process in self.pool if not process.is_alive()]
-        if any(process.exitcode < 0 for process in gone):
+        # one that could not be started has no exit code
+        if any((process.exitcode or 0) < 0 for process in gone):
             # killed, it may have left the queue locked: a new one would wait forever
             self.worker_was_killed = True
         if not self.worker_was_killed:
@@ -669,12 +674,11 @@ class Sentinel:
             return
         try:
             process.handover_seen = None
-            if process.timer.value == 0:
+            if 0 <= process.timer.value <= TIME_IS_UP:
                 self.reincarnate(process)
             # Decrement timer if work is being done
             elif process.timer.value > 0:
-                # exactly 0 is what stands for a timeout
-                process.timer.value = max(0, process.timer.value - cycle)
+                process.timer.value = max(TIME_IS_UP, process.timer.value - cycle)
         finally:
             lock.release()
 
