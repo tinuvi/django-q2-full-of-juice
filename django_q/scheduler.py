@@ -16,12 +16,15 @@ except core.exceptions.AppRegistryNotReady:
 from django_q.arguments import type_name
 from django_q.brokers import Broker, get_broker
 from django_q.conf import Conf, logger
-from django_q.exceptions import ScheduleArgumentsError
+from django_q.exceptions import ScheduleArgumentsError, TimeoutException
 from django_q.humanhash import humanize
 from django_q.models import Schedule
 from django_q.options import SCHEDULE_OPTIONS, drop_unknown_options
 from django_q.tasks import async_task, schedule_arguments
 from django_q.utils import close_old_django_connections, localtime
+
+# how many lines of code to log from each end of a traceback
+FRAMES = 10
 
 
 def scheduler(broker: Broker = None):
@@ -70,8 +73,24 @@ def _due(schedules):
 
 def _run_schedule(pk, broker: Broker):
     """
-    Run one schedule in a transaction of its own, so that its failure is only its own.
-    Returns False when there is no point in going on to the next one.
+    Run one schedule, so that its failure is only its own. Returns False when there is
+    no point in going on to the next one.
+    """
+    failure = _try_to_run(pk, broker)
+    if failure is None:
+        return True
+    label, problem, lost_connection = failure
+    # Without the message of the exception and without exc_info: both can show the
+    # arguments, which can be personal data. An error tracker takes the variables of
+    # the frames too, so neither the schedule nor the exception are among these.
+    logger.error("Could not create task from schedule [%s]: %s", label, problem)
+    return not lost_connection
+
+
+def _try_to_run(pk, broker: Broker):
+    """
+    Run one schedule in a transaction of its own. When it fails, returns its label,
+    what happened and whether the connection was lost.
     """
     database = _database()
     connection = connected_to = None
@@ -90,43 +109,47 @@ def _run_schedule(pk, broker: Broker):
                 .first()
             )
             if s is None:
-                return True
+                return None
             label = s.name or s.id
-            _create_task(s, broker)
-        return True
-    except Exception as e:
-        problem = _describe(e)
+            try:
+                args, kwargs = schedule_arguments(s)
+            except ScheduleArgumentsError as e:
+                # This message is made to have no value in it. Only here: the same
+                # exception from anywhere else is about other arguments.
+                return label, str(e), False
+            _create_task(s, args, kwargs, broker)
+        return None
+    except (Exception, TimeoutException) as e:
         # not only is_usable(): Django connects again on the way out of the transaction
         lost_connection = isinstance(e, db.Error) and (
             connection is None
             or connection.connection is not connected_to
             or not connection.is_usable()
         )
-    # Without the message of the exception and without exc_info: both can show the
-    # arguments, which can be personal data. Out of the except block, so that the
-    # exception is not among the variables of this frame either.
-    logger.error("Could not create task from schedule [%s]: %s", label, problem)
-    return not lost_connection
+        return label, _describe(e), lost_connection
 
 
 def _describe(e):
     """What can be said of the failure of a schedule without showing its arguments."""
-    if isinstance(e, ScheduleArgumentsError):
-        # made to have no value in it
-        return str(e)
     kinds = [type(e)]
     if e.__cause__ is not None:
         # for the database, the exact reason
         kinds.append(type(e.__cause__))
     lines = [", caused by ".join(type_name(kind) for kind in kinds)]
-    for frame in traceback.extract_tb(e.__traceback__):
-        lines.append(f'  File "{frame.filename}", line {frame.lineno}, in {frame.name}')
+    frames = [
+        f'  File "{frame.filename}", line {frame.lineno}, in {frame.name}'
+        for frame in traceback.extract_tb(e.__traceback__)
+    ]
+    if len(frames) > 2 * FRAMES:
+        # a recursion has a thousand, and this is logged every round
+        cut = f"  ... {len(frames) - 2 * FRAMES} more ..."
+        frames = [*frames[:FRAMES], cut, *frames[-FRAMES:]]
+    lines += frames
     return "\n".join(lines)
 
 
-def _create_task(s, broker: Broker):
+def _create_task(s, args, kwargs, broker: Broker):
     """Send the task of a schedule to the cluster, and set up its next run."""
-    args, kwargs = schedule_arguments(s)
     q_options = kwargs.get("q_options") or {}
     drop_unknown_options(q_options, "schedule", s.name or s.id, SCHEDULE_OPTIONS)
     # not an option of async_task, only a way to name the cluster

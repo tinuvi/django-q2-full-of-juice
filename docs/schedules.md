@@ -127,6 +127,8 @@ The record has the name of the schedule, or its id, with the type of the error a
 
 A schedule that another transaction has locked is left for the next round, about 30 seconds later.
 
+The search for the schedules to run is a function of its own, `django_q.scheduler.due_schedules()`. It runs every round and finds nothing most of the time, so a tracer can leave out what happens within it and still show the queries that queue the tasks.
+
 ## Reference
 
 <a id="schedule"></a>

@@ -1,6 +1,10 @@
 """Each schedule of a round stands on its own, and so do two schedulers at once."""
 
+import logging
+import sys
 import threading
+import time
+import uuid
 from datetime import timedelta
 from unittest.mock import patch
 
@@ -14,8 +18,21 @@ from django_q.models import OrmQ, Schedule
 from django_q.scheduler import due_schedules, scheduler
 from django_q.signals import pre_enqueue
 from django_q.signing import SignedPackage
+from django_q.tasks import schedule
 
 PERSONAL = "maria@example.com"
+
+
+def schedule_another():
+    schedule("math.floor", uuid.uuid4())
+
+
+def recurse():
+    recurse()
+
+
+def take_too_long():
+    time.sleep(30)
 
 
 def in_thread(target):
@@ -124,6 +141,82 @@ class BadRowTests(ScheduleRowsTestCase):
         self.assertIn("in fail", "\n".join(frames))
         self.assertEqual(self.queued(), ["first", "last"])
         self.assertEqual(Schedule.objects.get().name, "bad")
+
+    def test_options_that_are_not_a_dictionary(self):
+        self.due("bad", kwargs=f"q_options=['{PERSONAL}']")
+        self.due("last")
+
+        # nor a warning with its content
+        with self.assertLogs("django-q", "WARNING") as logs:
+            scheduler(broker=self.broker)
+
+        self.assertEqual(
+            [record.getMessage() for record in logs.records],
+            [
+                "Could not create task from schedule [bad]: "
+                "kwargs['q_options'] can not be read: a list, not a dict"
+            ],
+        )
+        self.assertEqual(self.queued(), ["last"])
+
+    def test_the_arguments_of_another_schedule_are_not_the_ones_of_this(self):
+        self.due("bad")
+        self.on_enqueue_of("bad", schedule_another)
+
+        (message,) = self.run_with_errors()
+
+        self.assertIn("[bad]: django_q.exceptions.ScheduleArgumentsError\n", message)
+        self.assertIn("in schedule_another", message)
+
+    def test_a_long_traceback_is_cut_in_the_middle(self):
+        self.due("bad")
+        self.on_enqueue_of("bad", recurse)
+
+        (message,) = self.run_with_errors()
+
+        first_line, *frames = message.splitlines()
+        self.assertTrue(first_line.endswith("[bad]: RecursionError"))
+        self.assertEqual(len(frames), 21)
+        self.assertRegex(frames[10], r"^  \.\.\. \d{3,} more \.\.\.$")
+        # where it began and where it ended
+        self.assertIn("django_q/scheduler.py", frames[0])
+        self.assertIn("in recurse", frames[-1])
+
+    def test_a_task_that_times_out_in_sync_mode_is_only_of_its_row(self):
+        options = {"sync": True, "timeout": 1}
+        bad = self.due("bad", args="", kwargs=f"q_options={options}")
+        Schedule.objects.filter(pk=bad.pk).update(func=f"{__name__}.take_too_long")
+        self.due("last")
+
+        (message,) = self.run_with_errors()
+
+        self.assertIn("[bad]: django_q.exceptions.TimeoutException\n", message)
+        self.assertEqual(self.queued(), ["last"])
+        self.assertEqual(due_schedules(), [bad.pk])
+
+    def test_the_schedule_is_not_a_variable_of_who_logs(self):
+        # an error tracker takes the variables of the frames too
+        variables = []
+
+        def tracker(record):
+            frame = sys._getframe()
+            while frame := frame.f_back:
+                if frame.f_code.co_filename == scheduler_module.__file__:
+                    variables.extend(frame.f_locals.values())
+            return True
+
+        # a filter, as assertLogs takes the handlers away
+        logging.getLogger("django-q").addFilter(tracker)
+        self.addCleanup(logging.getLogger("django-q").removeFilter, tracker)
+        self.due("unreadable", args="<User: 1>")
+        self.due("bad")
+        self.on_enqueue_of("bad", recurse)
+
+        self.assertEqual(len(self.run_with_errors()), 2)
+
+        self.assertIn("bad", variables)
+        for value in variables:
+            self.assertNotIsInstance(value, (Schedule, BaseException))
 
     def test_a_task_is_not_queued_when_its_schedule_can_not_be_saved(self):
         self.due("bad", schedule_type=Schedule.HOURLY)

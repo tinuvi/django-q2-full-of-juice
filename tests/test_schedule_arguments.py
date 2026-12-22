@@ -45,8 +45,25 @@ class ReadTests(TestCase):
             with self.subTest(args=args, kwargs=kwargs):
                 self.assertEqual(self.read(args, kwargs), expected)
 
+    def test_a_schedule_that_was_not_read_from_the_database(self):
+        # the value is still there, and not its text
+        for args, expected in (
+            ((1, "b"), (1, "b")),
+            ((), ()),
+            (0, (0,)),
+            (False, (False,)),
+            ([], ([],)),
+            ({}, ({},)),
+        ):
+            with self.subTest(args):
+                s = Schedule.objects.create(func="f", args=args, kwargs={})
+                self.assertEqual(schedule_arguments(s), (expected, {}))
+                s.refresh_from_db()
+                self.assertEqual(schedule_arguments(s), (expected, {}))
+
     def test_unreadable(self):
         for args, kwargs in (
+            ("1" * 401 + "+1j", None),
             (f"'{SECRET}', <User: 1>", None),
             (f"UUID('{SECRET}')", None),
             (f"'{SECRET}", None),
@@ -57,6 +74,10 @@ class ReadTests(TestCase):
             (None, f"'{SECRET}', a=1"),
             (None, f"a=1, **{{'b': '{SECRET}'}}"),
             (None, "a=1)(b=2"),
+            (None, f"a=1) # '{SECRET}'"),
+            (None, f"a='{SECRET}', a=2"),
+            (None, f"q_options='{SECRET}'"),
+            (None, f"{{'q_options': ['{SECRET}']}}"),
             (None, f"'{SECRET}'"),
             (None, f"{{1: '{SECRET}'}}"),
         ):
@@ -64,7 +85,7 @@ class ReadTests(TestCase):
                 with self.assertRaises(ScheduleArgumentsError) as raised:
                     self.read(args, kwargs)
                 error = raised.exception
-                self.assertIn("args can not be read", str(error))
+                self.assertIn("can not be read", str(error))
                 self.assertNotIn(SECRET, str(error))
                 # nor through the exception it comes from
                 self.assertIsNone(error.__context__)

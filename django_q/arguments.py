@@ -4,8 +4,18 @@ import ast
 
 from django_q.exceptions import ScheduleArgumentsError
 
-# what ast.literal_eval says it can raise
-UNREADABLE = (ValueError, TypeError, SyntaxError, MemoryError, RecursionError)
+# what ast.literal_eval says it can raise, and what it does for a complex number too large
+UNREADABLE = (
+    ValueError,
+    TypeError,
+    SyntaxError,
+    MemoryError,
+    RecursionError,
+    OverflowError,
+)
+# Not just any false value: the one of a schedule that was not read from the database
+# is not a text yet.
+NOTHING = (None, "")
 
 
 def read_arguments(schedule):
@@ -14,7 +24,7 @@ def read_arguments(schedule):
 
 
 def _read_args(text):
-    if not text:
+    if text in NOTHING:
         return ()
     readable, args = _literal(str(text))
     if not readable:
@@ -24,7 +34,7 @@ def _read_args(text):
 
 
 def _read_kwargs(text):
-    if not text:
+    if text in NOTHING:
         return {}
     text = str(text)
     # the syntax of a dict, else the one of a call
@@ -39,6 +49,12 @@ def _read_kwargs(text):
         )
     if not all(isinstance(key, str) for key in kwargs):
         raise ScheduleArgumentsError("kwargs can not be read: a key is not a str")
+    q_options = kwargs.get("q_options")
+    if q_options and not isinstance(q_options, dict):
+        raise ScheduleArgumentsError(
+            f"kwargs['q_options'] can not be read: a {type_name(type(q_options))}, "
+            "not a dict"
+        )
     return kwargs
 
 
@@ -56,7 +72,8 @@ def _literal(node_or_text):
 def _call_keywords(text):
     """Read `a=1, b=2`."""
     try:
-        call = ast.parse(f"f({text})", mode="eval").body
+        # on a line of its own, no comment in the text can hide the last parenthesis
+        call = ast.parse(f"f({text}\n)", mode="eval").body
     except UNREADABLE:
         return False, None
     # nothing but keywords: what is dropped here would be missed by the function
@@ -65,6 +82,8 @@ def _call_keywords(text):
         or not isinstance(call.func, ast.Name)
         or call.args
     ):
+        return False, None
+    if len({keyword.arg for keyword in call.keywords}) < len(call.keywords):
         return False, None
     # `**` has no name and is refused with the keys that are not a str
     kwargs = {}
