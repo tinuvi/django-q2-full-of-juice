@@ -295,8 +295,8 @@ class Sentinel:
         self.monitor = None
         self.pusher = None
         self.heartbeat = Heartbeat(Conf.HEARTBEAT_FILE)
+        self.guarded_at = None
         self.worker_was_killed = False
-        self.reported_at = None
         if start:
             self.start()
 
@@ -595,14 +595,14 @@ class Sentinel:
         """Tells that the sentinel is alive, and what the cluster is doing."""
         self.heartbeat.beat()
         Stat(self).save()
-        self.reported_at = monotonic()
+        self.guarded_at = monotonic()
 
     def go_on_with_the_round(self) -> bool:
         """
         Between two schedules of a round of the scheduler. With thousands of them due
         a round takes minutes, and the guard loop waits for it: do its work here.
         """
-        if monotonic() - self.reported_at >= Conf.GUARD_CYCLE:
+        if monotonic() - self.guarded_at >= Conf.GUARD_CYCLE:
             self.check_processes()
             self.report()
         return not self.stop_event.is_set()
@@ -615,6 +615,8 @@ class Sentinel:
             self.reincarnate(self.monitor)
         if not self.pusher.is_alive():
             self.reincarnate(self.pusher)
+        # each check counts a whole cycle down from the time that a task has left
+        self.guarded_at = monotonic()
 
     def guard(self):
         logger.info(
@@ -671,7 +673,8 @@ class Sentinel:
                 self.reincarnate(process)
             # Decrement timer if work is being done
             elif process.timer.value > 0:
-                process.timer.value -= cycle
+                # exactly 0 is what stands for a timeout
+                process.timer.value = max(0, process.timer.value - cycle)
         finally:
             lock.release()
 

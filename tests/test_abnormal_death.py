@@ -640,6 +640,19 @@ class CheckWorkerTests(SentinelUnitTestCase):
         self.assertIsNone(worker.handover_seen)
         self.reincarnated.assert_not_called()
 
+    def test_the_timer_of_a_busy_worker_stops_at_zero(self):
+        """Below it the worker would look as if it had no timeout."""
+        worker = self.add_worker(alive=True, timer=3)
+
+        self.sentinel.check_worker(worker, 5)
+
+        self.assertEqual(worker.timer.value, 0)
+        self.reincarnated.assert_not_called()
+
+        self.sentinel.check_worker(worker, 5)
+
+        self.reincarnated.assert_called_once_with(worker)
+
     def test_idle_worker_is_left_alone(self):
         worker = self.add_worker(alive=True, timer=-1)
 

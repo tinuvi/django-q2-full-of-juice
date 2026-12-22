@@ -526,11 +526,92 @@ class BetweenSchedulesTests(SentinelUnitTestCase):
             self.assertEqual(save.call_count, reports, seconds)
             self.assertEqual(check.call_count, reports - 1, seconds)
 
+    def test_a_slow_check_does_not_ask_for_another_one_right_after(self):
+        self.patch_conf(GUARD_CYCLE=0.5)
+        clock = self.patch(cluster_module, "monotonic", return_value=100)
+
+        def take_two_seconds(process, cycle):
+            clock.return_value += 2
+
+        check = self.patch(self.sentinel, "check_worker", side_effect=take_two_seconds)
+        self.add_worker(alive=True)
+        self.sentinel.check_processes()
+
+        self.assertTrue(self.sentinel.go_on_with_the_round())
+
+        check.assert_called_once()
+
     def test_a_request_to_stop_ends_the_round(self):
         self.sentinel.report()
         self.sentinel.stop_event.set()
 
         self.assertFalse(self.sentinel.go_on_with_the_round())
+
+
+class TimeoutOfTheGuardTests(SentinelUnitTestCase):
+    """The real guard loop, with a clock that only moves when the loop waits."""
+
+    # what the worker adds to the timeout, so that its own alarm comes first
+    BUFFER = 3
+
+    def seconds_until_replaced(self, timeout, guard_cycle, schedules, seconds_each):
+        """How long a worker that is stuck in a task lasts, with schedules always due."""
+        self.sentinel.stop_event.clear()
+        self.sentinel.pool = []
+        worker = self.add_worker(alive=True, timer=timeout + self.BUFFER)
+        now = [1000.0]
+        replaced_after = []
+        long_enough = 3 * (timeout + 2 * guard_cycle)
+
+        def wait(seconds):
+            now[0] += seconds
+            if now[0] > 1000 + long_enough:
+                self.sentinel.stop_event.set()
+            if now[0] > 1000 + 2 * long_enough:
+                self.fail("the guard loop does not end")
+
+        def run_the_schedules(broker, go_on):
+            for __ in range(schedules):
+                if not go_on():
+                    return
+                wait(seconds_each)
+
+        def replace(process):
+            self.assertIs(process, worker)
+            replaced_after.append(now[0] - 1000)
+            self.sentinel.pool = []
+            self.sentinel.stop_event.set()
+
+        with (
+            mock.patch.object(Conf, "GUARD_CYCLE", guard_cycle),
+            mock.patch.object(Conf, "SCHEDULER", True),
+            mock.patch.object(cluster_module, "monotonic", lambda: now[0]),
+            mock.patch.object(cluster_module, "sleep", wait),
+            mock.patch.object(cluster_module, "scheduler", run_the_schedules),
+            mock.patch.object(self.sentinel, "reincarnate", replace),
+            mock.patch.object(self.sentinel, "stop"),
+            # the cache and the disk take their time too
+            mock.patch.object(Stat, "save", lambda stat: wait(0.002)),
+        ):
+            self.sentinel.guard()
+        return replaced_after[0] if replaced_after else None
+
+    def test_a_stuck_worker_is_replaced_after_its_timeout_and_never_before(self):
+        rounds = ((1, 0.01), (200, 0.05))
+        for timeout in (57, 60, 600):
+            for guard_cycle in (0.1, 0.2, 0.3, 0.5, 0.7, 2, 5, 7, 10, 15, 30, 45):
+                for schedules, seconds_each in rounds:
+                    with self.subTest(
+                        timeout=timeout, guard_cycle=guard_cycle, schedules=schedules
+                    ):
+                        seconds = self.seconds_until_replaced(
+                            timeout, guard_cycle, schedules, seconds_each
+                        )
+
+                        self.assertIsNotNone(seconds, "it is never replaced")
+                        # the timer is a 32 bits float
+                        self.assertGreater(seconds, timeout + self.BUFFER - 0.1)
+                        self.assertLess(seconds, 1.5 * timeout + 2 * guard_cycle)
 
 
 class StatValidityTests(TransactionTestCase):
