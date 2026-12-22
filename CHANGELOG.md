@@ -8,6 +8,7 @@ and this project adheres to [Semantic Versioning](https://semver.org/spec/v2.0.0
 
 ### Fixed
 - `async_task` no longer removes `task_name` from the `q_options` dictionary of the caller. Using the same dictionary for a second task lost the name.
+- A chain goes on after a link that succeeded and is not saved, because of `save=False` or of a negative `save_limit`. It used to end there, without any error.
 
 ## [0.4.0](https://github.com/tinuvi/django-q2-full-of-juice/tree/0.4.0) (2026-12-18)
 

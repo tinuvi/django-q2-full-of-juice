@@ -80,10 +80,7 @@ def save_task(task, broker: Broker):
     :param task: the task package
     :type broker: brokers.Broker
     """
-    # SAVE LIMIT < 0 : Don't save success
-    if not task.get("save", Conf.SAVE_LIMIT >= 0) and task["success"]:
-        return
-    # enqueues next in a chain
+    # enqueues next in a chain, whether or not this one is saved
     if task.get("chain", None):
         # Give observers a chance to set up cross-process state (e.g. restoring
         # OpenTelemetry trace context from task["otel_carrier"]) before
@@ -93,13 +90,17 @@ def save_task(task, broker: Broker):
         try:
             async_chain(
                 task["chain"],
-                group=task["group"],
-                cached=task["cached"],
-                sync=task["sync"],
+                # given to async_task directly, a chain can come without these
+                group=task.get("group"),
+                cached=task.get("cached", False),
+                sync=task.get("sync", False),
                 broker=broker,
             )
         finally:
             post_chain_progress.send(sender="django_q", task=task)
+    # SAVE LIMIT < 0 : Don't save success
+    if not task.get("save", Conf.SAVE_LIMIT >= 0) and task["success"]:
+        return
     # SAVE LIMIT > 0: Prune database, SAVE_LIMIT 0: No pruning
     if not task.get("sync", False):
         close_old_django_connections()
