@@ -71,7 +71,7 @@ It is not an extension point: there is no setting to plug in another one.
 
 | Method | Description |
 |---|---|
-| `enqueue(task)` | Sends a task package to the queue and returns its tracking id. |
+| `enqueue(task, schedule_name=None)` | Sends a task package to the queue and returns its tracking id. For the task of a schedule with a name, the scheduler also gives that name: it is how [`has_pending_run()`](schedules.md#has_pending_run) finds the run in the queue. |
 | `dequeue()` | Gets packages from the queue and returns a list of tuples with a tracking id and the package. |
 | `acknowledge(id)` | Tells the broker that the task has been processed, which removes it from the queue. |
 | `fail(id)` | Tells the broker that the message failed to be processed by the cluster. Currently only occurs when a cluster fails to unpack a task package. |
