@@ -1,5 +1,7 @@
 """Admin module for Django."""
 
+from importlib.util import find_spec
+
 from django.contrib import admin
 from django.db.models.expressions import OuterRef, Subquery
 from django.template.defaultfilters import truncatechars
@@ -7,7 +9,7 @@ from django.urls import reverse
 from django.utils.html import format_html
 from django.utils.translation import gettext_lazy as _
 
-from django_q.conf import Conf, croniter
+from django_q.conf import Conf
 from django_q.models import Failure, OrmQ, Schedule, Success, Task
 from django_q.tasks import async_task
 
@@ -112,8 +114,8 @@ class ScheduleAdmin(admin.ModelAdmin):
         "get_success",
     )
 
-    # optional cron strings
-    if not croniter:
+    # optional cron strings. Looked up only: importing croniter may run a subprocess
+    if find_spec("croniter") is None:
         readonly_fields = ("cron",)
 
     list_filter = ("next_run", "schedule_type", "cluster")

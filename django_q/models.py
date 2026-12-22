@@ -15,7 +15,7 @@ from django.utils.translation import gettext_lazy as _
 from picklefield import PickledObjectField
 
 # Local
-from django_q.conf import croniter
+from django_q import conf
 from django_q.signing import SignedPackage
 from django_q.utils import add_months, add_years, localtime
 
@@ -217,10 +217,10 @@ class Failure(Task):
 
 # Optional Cron validator
 def validate_cron(value):
-    if not croniter:
+    if not conf.croniter:
         raise ImportError(_("Please install croniter to enable cron expressions"))
     try:
-        croniter.expand(value)
+        conf.croniter.expand(value)
     except ValueError as e:
         raise ValidationError(e)
 
@@ -344,11 +344,11 @@ class Schedule(models.Model):
         next_run = next_run or self.next_run
 
         if self.schedule_type == self.CRON:
-            if not croniter:
+            if not conf.croniter:
                 raise ImportError(
                     _("Please install croniter to enable cron expressions")
                 )
-            return croniter(self.cron, localtime()).get_next(datetime)
+            return conf.croniter(self.cron, localtime()).get_next(datetime)
 
         if self.schedule_type == self.MINUTES:
             add = timedelta(minutes=(self.minutes or 1))
