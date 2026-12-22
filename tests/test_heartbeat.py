@@ -21,6 +21,7 @@ from django_q.status import Stat
 from tests.test_abnormal_death import (
     LOGGER_NAME,
     RealClusterTestCase,
+    is_running,
     run_qcluster_command,
     wait_until,
 )
@@ -271,11 +272,12 @@ class ClusterHeartbeatTests(HeartbeatDirectoryMixin, RealClusterTestCase):
             time.sleep(0.02)
         return longest
 
-    def stop_during_a_task(self, waiting_tasks, payload=None):
+    def stop_during_a_task(self, waiting_tasks, payload=None, seconds=3):
+        """A cluster that was told to stop, with its only worker in a task."""
         cluster = self.start_cluster()
         started = f"{self.queue}:started"
         task = "tests.tasks.report_pid_and_sleep"
-        self.run_task(task, started, 3)
+        self.run_task(task, started, seconds)
         self.assertTrue(wait_until(lambda: cache.get(started), 10))
         for number in range(waiting_tasks):
             self.run_task(task, f"{self.queue}:{number}", 0, payload)
@@ -287,29 +289,52 @@ class ClusterHeartbeatTests(HeartbeatDirectoryMixin, RealClusterTestCase):
             "the pusher did not pick up the tasks",
         )
         cluster.stop_event.set()
+        return cluster
+
+    def assert_goes_on(self, cluster):
         silence = self.longest_silence(lambda: not cluster.sentinel.is_alive())
         self.assertEqual(cluster.sentinel.exitcode, 0)
-        return silence
+        self.assertLess(silence, 1.5)
+
+    def assert_exits_when_the_worker_is_killed(self, waiting_tasks, payload=None):
+        self.patch_conf(EXIT_ON_ABNORMAL_DEATH=True)
+        cluster = self.stop_during_a_task(waiting_tasks, payload, seconds=60)
+        stat = self.find_stat(cluster)
+        # The stop procedure looks for deaths once the pusher is gone and then starts
+        # to wait. Only what it does while it waits is of interest here.
+        self.assertTrue(wait_until(lambda: not is_running(stat.pusher), 10))
+        time.sleep(1)
+        self.assertTrue(cluster.sentinel.is_alive())
+
+        os.kill(stat.workers[0], signal.SIGKILL)
+
+        self.assert_exits_in_time(cluster.sentinel, Conf.ABNORMAL_DEATH_EXIT_CODE)
 
     def test_goes_on_while_the_cluster_waits_for_a_task_to_stop(self):
-        self.assertLess(self.stop_during_a_task(waiting_tasks=0), 1.5)
+        self.assert_goes_on(self.stop_during_a_task(waiting_tasks=0))
 
     def test_goes_on_while_the_task_queue_is_full(self):
         # no room for what tells the workers to stop until one of them is done
         self.patch_conf(QUEUE_LIMIT=1)
-        self.assertLess(self.stop_during_a_task(waiting_tasks=1), 1.5)
+        self.assert_goes_on(self.stop_during_a_task(waiting_tasks=1))
+
+    def test_a_death_while_the_task_queue_is_full_ends_the_cluster(self):
+        self.patch_conf(QUEUE_LIMIT=1)
+        self.assert_exits_when_the_worker_is_killed(waiting_tasks=1)
 
     def test_goes_on_while_the_pipe_of_the_task_queue_is_full(self):
         # there is room in the queue, but the task takes the 16 pages of its pipe
         self.patch_conf(QUEUE_LIMIT=10)
-        silence = self.stop_during_a_task(waiting_tasks=1, payload="x" * 62_500)
-        self.assertLess(silence, 1.5)
+        self.assert_goes_on(self.stop_during_a_task(1, payload="x" * 62_500))
+
+    def test_a_death_while_the_pipe_of_the_task_queue_is_full_ends_the_cluster(self):
+        self.patch_conf(QUEUE_LIMIT=10)
+        self.assert_exits_when_the_worker_is_killed(1, payload="x" * 62_500)
 
     def test_goes_on_while_the_pusher_is_still_handing_over_tasks(self):
         # three times what the pipe takes: the pusher can not leave
         self.patch_conf(QUEUE_LIMIT=10)
-        silence = self.stop_during_a_task(waiting_tasks=1, payload="x" * 200_000)
-        self.assertLess(silence, 1.5)
+        self.assert_goes_on(self.stop_during_a_task(1, payload="x" * 200_000))
 
     def test_goes_on_while_the_monitor_saves_the_last_result(self):
         self.track_saved_results(slow_task_name="slow-to-save", slow_seconds=3)
@@ -319,8 +344,7 @@ class ClusterHeartbeatTests(HeartbeatDirectoryMixin, RealClusterTestCase):
 
         cluster.stop_event.set()
 
-        silence = self.longest_silence(lambda: not cluster.sentinel.is_alive())
-        self.assertLess(silence, 1.5)
+        self.assert_goes_on(cluster)
 
     def test_qcluster_fails_when_the_file_can_not_be_written(self):
         path = self.directory / "missing" / "heartbeat"

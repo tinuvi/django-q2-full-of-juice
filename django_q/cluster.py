@@ -710,6 +710,8 @@ class Sentinel:
         feeder = getattr(queue, "_thread", None)
         while feeder is not None and feeder.is_alive():
             feeder.join(0.1)
+            # dead, whoever reads it would leave the pipe full for good
+            self.exit_on_death_while_stopping()
             self.report()
         queue.join_thread()
 
