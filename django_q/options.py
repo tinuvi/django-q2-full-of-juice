@@ -1,0 +1,66 @@
+"""The options of a task, and what to do with the ones that do not exist."""
+
+from django_q.conf import logger
+
+# what goes from the options of a task into its package
+OPTION_KEYS = (
+    "hook",
+    "group",
+    "save",
+    "sync",
+    "cached",
+    "ack_failure",
+    "iter_count",
+    "iter_cached",
+    "chain",
+    "broker",
+    "cluster",
+    "timeout",
+)
+
+# what `q_options` accepts
+TASK_OPTIONS = frozenset((*OPTION_KEYS, "task_name"))
+SCHEDULE_OPTIONS = TASK_OPTIONS | {"broker_name"}
+
+
+def refuse_unknown_options(q_options, known=TASK_OPTIONS):
+    """
+    Raise a TypeError for a key of `q_options` that is not an option.
+
+    Only `q_options` can be checked: next to it, a keyword that is not an option is
+    an argument of the function.
+    """
+    unknown = [key for key in q_options or () if key not in known]
+    if unknown:
+        raise TypeError(
+            f"q_options got an unexpected key: {_names(unknown)}. "
+            f"The options are: {', '.join(sorted(known))}."
+        )
+
+
+def drop_unknown_options(q_options, owner, known=TASK_OPTIONS):
+    """
+    Remove from `q_options` the keys that are not an option, with a warning.
+
+    For what is already stored: refusing it would stop a schedule or a chain that
+    has been running until now.
+    """
+    unknown = [key for key in q_options or () if key not in known]
+    if unknown:
+        logger.warning(
+            "Ignored an unexpected key in the q_options of %s: %s",
+            owner,
+            _names(unknown),
+        )
+        for key in unknown:
+            del q_options[key]
+
+
+def link_options(link):
+    """The `q_options` of a link of a chain, as given to `async_chain`."""
+    kwargs = link[2] if type(link) is tuple and len(link) > 2 else None
+    return (kwargs or {}).get("q_options")
+
+
+def _names(keys):
+    return ", ".join(repr(key) for key in keys)

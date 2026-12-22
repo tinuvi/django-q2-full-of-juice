@@ -13,6 +13,12 @@ from django_q.brokers import get_broker
 from django_q.conf import Conf, logger
 from django_q.humanhash import uuid
 from django_q.models import Schedule, Task
+from django_q.options import (
+    OPTION_KEYS,
+    SCHEDULE_OPTIONS,
+    link_options,
+    refuse_unknown_options,
+)
 from django_q.queues import Queue
 from django_q.signals import post_enqueue, pre_enqueue
 from django_q.signing import SignedPackage
@@ -21,34 +27,19 @@ from django_q.signing import SignedPackage
 def async_task(func, *args, **kwargs):
     """Queue a task for the cluster."""
     keywords = kwargs.copy()
-    opt_keys = (
-        "hook",
-        "group",
-        "save",
-        "sync",
-        "cached",
-        "ack_failure",
-        "iter_count",
-        "iter_cached",
-        "chain",
-        "broker",
-        "cluster",
-        "timeout",
-    )
-    q_options = keywords.pop("q_options", {})
+    q_options = keywords.pop("q_options", None) or {}
+    refuse_unknown_options(q_options)
     # get an id
     tag = uuid()
     # build the task package
     task = {
         "id": tag[1],
-        "name": keywords.pop("task_name", None)
-        or q_options.pop("task_name", None)
-        or tag[0],
+        "name": keywords.pop("task_name", None) or q_options.get("task_name") or tag[0],
         "func": func,
         "args": args,
     }
     # push optionals
-    for key in opt_keys:
+    for key in OPTION_KEYS:
         if q_options and key in q_options:
             task[key] = q_options[key]
         elif key in keywords:
@@ -121,10 +112,12 @@ def schedule(func, *args, **kwargs):
     :param cluster: optional cluster name.
     :param cron: optional cron expression
     :param intended_date_kwarg: optional identifier to pass intended schedule date.
+    :param q_options: optional dictionary of options for the tasks it creates.
     :param kwargs: function keyword arguments.
     :return: the schedule object.
     :rtype: Schedule
     """
+    refuse_unknown_options(kwargs.get("q_options"), SCHEDULE_OPTIONS)
     name = kwargs.pop("name", None)
     hook = kwargs.pop("hook", None)
     schedule_type = kwargs.pop("schedule_type", Schedule.ONCE)
@@ -475,10 +468,15 @@ def async_iter(func, args_iter, **kwargs):
     """
     enqueues a function with iterable arguments
     """
+    refuse_unknown_options(kwargs.get("q_options"))
     iter_count = len(args_iter)
     iter_group = uuid()[1]
-    # clean up the kwargs
-    options = kwargs.get("q_options", kwargs)
+    # as in async_task, an option is a keyword or a key of q_options, which wins.
+    # In a copy: the dictionary belongs to the caller.
+    options = dict(kwargs.pop("q_options", None) or {})
+    for key in OPTION_KEYS:
+        if key in kwargs and key not in options:
+            options[key] = kwargs.pop(key)
     options.pop("hook", None)
     options["broker"] = options.get("broker", get_broker())
     options["group"] = iter_group
@@ -496,7 +494,7 @@ def async_iter(func, args_iter, **kwargs):
     for args in args_iter:
         if not isinstance(args, tuple):
             args = (args,)
-        async_task(func, *args, **options)
+        async_task(func, *args, q_options=options, **kwargs)
     return iter_group
 
 
@@ -505,6 +503,9 @@ def async_chain(chain, group=None, cached=Conf.CACHED, sync=Conf.SYNC, broker=No
     enqueues a chain of tasks
     the chain must be in the format [(func,(args),{kwargs}),(func,(args),{kwargs})]
     """
+    # all of them now: later links are queued by the monitor, far from the caller
+    for link in chain:
+        refuse_unknown_options(link_options(link))
     if not group:
         group = uuid()[1]
     args = ()
@@ -562,10 +563,11 @@ class Iter:
         Start queueing the tasks to the worker cluster
         :return: the task id
         """
-        self.kwargs["cached"] = self.cached
-        self.kwargs["sync"] = self.sync
-        self.kwargs["broker"] = self.broker
-        self.id = async_iter(self.func, self.args, **self.kwargs)
+        options = {"cached": self.cached, "sync": self.sync, "broker": self.broker}
+        if self.kwargs.get("q_options"):
+            # together: next to q_options, a keyword can be one of the function
+            options = {"q_options": {**options, **self.kwargs["q_options"]}}
+        self.id = async_iter(self.func, self.args, **{**self.kwargs, **options})
         self.started = True
         return self.id
 
