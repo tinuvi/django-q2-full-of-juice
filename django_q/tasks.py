@@ -18,23 +18,26 @@ from django_q.signals import post_enqueue, pre_enqueue
 from django_q.signing import SignedPackage
 
 
+# what goes from the options of a task into its package
+OPTION_KEYS = (
+    "hook",
+    "group",
+    "save",
+    "sync",
+    "cached",
+    "ack_failure",
+    "iter_count",
+    "iter_cached",
+    "chain",
+    "broker",
+    "cluster",
+    "timeout",
+)
+
+
 def async_task(func, *args, **kwargs):
     """Queue a task for the cluster."""
     keywords = kwargs.copy()
-    opt_keys = (
-        "hook",
-        "group",
-        "save",
-        "sync",
-        "cached",
-        "ack_failure",
-        "iter_count",
-        "iter_cached",
-        "chain",
-        "broker",
-        "cluster",
-        "timeout",
-    )
     q_options = keywords.pop("q_options", {})
     # get an id
     tag = uuid()
@@ -48,7 +51,7 @@ def async_task(func, *args, **kwargs):
         "args": args,
     }
     # push optionals
-    for key in opt_keys:
+    for key in OPTION_KEYS:
         if q_options and key in q_options:
             task[key] = q_options[key]
         elif key in keywords:
@@ -477,8 +480,12 @@ def async_iter(func, args_iter, **kwargs):
     """
     iter_count = len(args_iter)
     iter_group = uuid()[1]
-    # clean up the kwargs
-    options = kwargs.get("q_options", kwargs)
+    # as in async_task, an option is a keyword or a key of q_options, which wins.
+    # In a copy: the dictionary belongs to the caller.
+    options = dict(kwargs.pop("q_options", None) or {})
+    for key in OPTION_KEYS:
+        if key in kwargs and key not in options:
+            options[key] = kwargs.pop(key)
     options.pop("hook", None)
     options["broker"] = options.get("broker", get_broker())
     options["group"] = iter_group
@@ -496,7 +503,7 @@ def async_iter(func, args_iter, **kwargs):
     for args in args_iter:
         if not isinstance(args, tuple):
             args = (args,)
-        async_task(func, *args, **options)
+        async_task(func, *args, q_options=options, **kwargs)
     return iter_group
 
 
@@ -562,10 +569,11 @@ class Iter:
         Start queueing the tasks to the worker cluster
         :return: the task id
         """
-        self.kwargs["cached"] = self.cached
-        self.kwargs["sync"] = self.sync
-        self.kwargs["broker"] = self.broker
-        self.id = async_iter(self.func, self.args, **self.kwargs)
+        options = {"cached": self.cached, "sync": self.sync, "broker": self.broker}
+        if self.kwargs.get("q_options"):
+            # together: next to q_options, a keyword can be one of the function
+            options = {"q_options": {**options, **self.kwargs["q_options"]}}
+        self.id = async_iter(self.func, self.args, **{**self.kwargs, **options})
         self.started = True
         return self.id
 
