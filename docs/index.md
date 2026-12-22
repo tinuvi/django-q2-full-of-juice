@@ -23,7 +23,7 @@ Django Q2 is a native Django task queue, scheduler and worker application using 
 
 Django Q2 is tested with Python 3.12 and 3.13, and works with Django 5.0.x and 6.0.x.
 
-Currently available in English, German, Turkish and French.
+The library is available in English only.
 
 ## Capabilities
 
@@ -105,7 +105,6 @@ Everything the library provides, at a glance. **How you get it** points at the A
 | Lifecycle signals (`post_spawn`, `pre_enqueue`, `post_enqueue`, `pre_execute`, `post_execute`, `post_execute_in_worker`) | ✅ | connect Django signals from [`django_q.signals`](signals.md) |
 | Chain-progress signals (`pre_chain_progress` / `post_chain_progress`) | ✅ | carry cross-process context (e.g. OpenTelemetry) across chain links — see [Signals](signals.md) |
 | OpenTelemetry-style instrumentation | 🧩 | built on the signals above — see [OpenTelemetry](opentelemetry.md) |
-| Localized UI (English / German / Turkish / French) | ✅ | automatic via Django i18n |
 
 ## Contents
 

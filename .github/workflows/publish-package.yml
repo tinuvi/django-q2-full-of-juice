@@ -24,12 +24,6 @@ jobs:
           python-version: '3.14'
       - name: Install Poetry
         run: pip install poetry==2.4.1
-      - name: Compile translation catalogs
-        run: |
-          sudo apt-get update
-          sudo apt-get -y install gettext
-          pip install django
-          cd django_q && django-admin compilemessages
       - name: Build and publish package
         run: |
           TAG_NAME=${GITHUB_REF#refs/tags/}
