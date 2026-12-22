@@ -3,7 +3,27 @@ services:
     build: .
     volumes:
       - .:/app
+    depends_on:
+      postgres:
+        condition: service_healthy
     command: ["./scripts/start-tests.sh"]
+    networks:
+      - main
+
+  postgres:
+    image: postgres:18-alpine
+    environment:
+      POSTGRES_USER: django_q
+      POSTGRES_PASSWORD: django_q
+    # the data goes away with the container, so there is no point in waiting for the disk
+    command: ["postgres", "-c", "fsync=off", "-c", "full_page_writes=off"]
+    tmpfs:
+      - /var/lib/postgresql
+    healthcheck:
+      test: ["CMD-SHELL", "pg_isready -h 127.0.0.1 -U django_q"]
+      interval: 1s
+      timeout: 3s
+      retries: 60
     networks:
       - main
 

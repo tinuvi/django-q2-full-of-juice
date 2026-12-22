@@ -72,6 +72,7 @@ croniter = "^2.0.1"
 blessed = ">=1.19.1,<1.21"
 wcwidth = "<0.3"
 setproctitle = "^1.3.2"
+psycopg = { version = "^3.2", extras = ["binary"] }
 
 [tool.poetry.extras]
 testing = ["croniter", "psutil", "blessed", "wcwidth", "setproctitle"]

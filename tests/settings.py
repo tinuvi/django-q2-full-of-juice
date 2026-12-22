@@ -1,8 +1,6 @@
 import os
 import tempfile
 
-import django
-
 BASE_DIR = os.path.dirname(os.path.dirname(os.path.abspath(__file__)))
 
 
@@ -56,34 +54,23 @@ TEMPLATES = [
 
 
 # Where the suite keeps what its processes share. Not inside the repository: it is
-# often a bind mount, slow for SQLite and a place where a crashed run leaves files.
+# often a bind mount and a place where a crashed run leaves files.
 TEST_DATA_DIR = os.path.join(tempfile.gettempdir(), "django_q_tests")
 os.makedirs(TEST_DATA_DIR, exist_ok=True)
 
-# the processes of a cluster write to the same file as the test
-SQLITE_OPTIONS = {"timeout": 30}
-if django.VERSION >= (5, 1):
-    # wait for the write lock when a transaction starts, instead of failing when
-    # a transaction that began by reading needs it
-    SQLITE_OPTIONS["transaction_mode"] = "IMMEDIATE"
+# PostgreSQL, because the scheduler relies on row locks: SQLite ignores
+# `select_for_update` and never has two transactions writing at the same time.
+POSTGRES = {
+    "ENGINE": "django.db.backends.postgresql",
+    "HOST": "postgres",
+    "USER": "django_q",
+    "PASSWORD": "django_q",
+}
 
 DATABASES = {
-    "default": {
-        "ENGINE": "django.db.backends.sqlite3",
-        "NAME": os.path.join(BASE_DIR, "db.sqlite3"),
-        "OPTIONS": SQLITE_OPTIONS,
-        "TEST": {
-            # a file, not memory: the clusters the tests fork read their queue from it
-            "NAME": os.path.join(TEST_DATA_DIR, "test_db.sqlite3"),
-        },
-    },
+    "default": {**POSTGRES, "NAME": "django_q"},
     # only used by the tests of the `orm` setting
-    "queue": {
-        "ENGINE": "django.db.backends.sqlite3",
-        "NAME": os.path.join(TEST_DATA_DIR, "queue.sqlite3"),
-        "OPTIONS": SQLITE_OPTIONS,
-        "TEST": {"NAME": os.path.join(TEST_DATA_DIR, "test_queue.sqlite3")},
-    },
+    "queue": {**POSTGRES, "NAME": "django_q_queue"},
 }
 
 DEFAULT_AUTO_FIELD = "django.db.models.BigAutoField"
