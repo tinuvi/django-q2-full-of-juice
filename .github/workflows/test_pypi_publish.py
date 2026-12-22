@@ -14,7 +14,7 @@ def execute_command(command: list[str] | str, path=None) -> str:
 
     subprocess_params = {"capture_output": True, "encoding": "utf8", "cwd": str(path)}
     if type(command) is not str:
-        return subprocess.run(command, **subprocess_params).stdout
+        return subprocess.run(command, check=True, **subprocess_params).stdout
     else:
         process_list = list()
         previous_process = None
@@ -81,10 +81,11 @@ def publish_test_pypi(path=None):
     version_output = execute_command(["poetry", "version"], path=path).strip()
     package_name, current_version = version_output.rsplit(" ", 1)
 
-    published = versions_on_test_pypi(package_name)
-    if current_version in published:
+    if current_version in versions_on_test_pypi(package_name):
         print(f"Version {current_version} already exists on TestPyPI, bumping...")
         prerelease = set_version("prerelease", path=path)
+        # asked again: another pull request may have published in the meantime
+        published = versions_on_test_pypi(package_name)
         current_version = set_version(
             next_free_version(prerelease, published), path=path
         )
