@@ -7,6 +7,7 @@ from django.test import TransactionTestCase, override_settings
 
 from django_q.brokers import get_broker
 from django_q.conf import Conf
+from django_q.models import Schedule
 from django_q.monitor import monitor
 from django_q.pusher import pusher
 from django_q.queues import Queue
@@ -143,6 +144,21 @@ class CachedTests(TransactionTestCase):
             t = async_iter(_sleeping_func, it, sync=True)
             result_t = result(t)
             self.assertIsNotNone(result_t)
+
+    def test_iter_over_a_queryset(self):
+        for number in (1, 2):
+            Schedule.objects.create(func=f"tests.tasks.{number}", repeats=number)
+        schedules = Schedule.objects.order_by("-repeats")
+        numbers = schedules.values_list("repeats", flat=True)
+        for func, queryset, results in (
+            ("operator.neg", numbers, [-2, -1]),
+            ("builtins.str", schedules, ["tests.tasks.2", "tests.tasks.1"]),
+        ):
+            with self.subTest(func):
+                task = fetch(async_iter(func, queryset, sync=True))
+
+                self.assertEqual(task.result, results)
+                self.assertEqual(task.args, list(queryset))
 
     @staticmethod
     def _cache_settings():
