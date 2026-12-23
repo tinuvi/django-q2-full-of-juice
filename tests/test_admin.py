@@ -125,9 +125,8 @@ class AdminTests(TestCase):
                 self.assertContains(
                     response, f'<a href="{url}">[{name}]</a>', html=True
                 )
-                for column in ("column-get_success", "column-get_last_run"):
-                    self.assertContains(response, column)
-                self.assertContains(response, "Last_run")
+                for label in ("Success", "Last_run"):
+                    self.assertContains(response, f"<span>{label}</span>", html=True)
 
     def test_the_action_to_resubmit_has_a_label(self):
         Task.objects.create(
