@@ -1,11 +1,14 @@
-from typing import Optional
+from typing import Any, Optional
 
 from django.core.cache import InvalidCacheBackendError, caches
+from django.core.cache.backends.base import BaseCache
 
 from django_q.conf import Conf
 
 
 class Broker:
+    cache: BaseCache
+
     def __init__(self, list_key: str = None):
         # `list_key` is the name of the queue, which is the name of the cluster
         list_key = list_key or Conf.CLUSTER_NAME
@@ -82,7 +85,7 @@ class Broker:
         :return:
         """
 
-    def ping(self) -> bool:
+    def ping(self):
         """
         Checks whether the broker connection is available
         :rtype: bool
@@ -147,7 +150,7 @@ class Broker:
         return stats
 
     @staticmethod
-    def get_cache():
+    def get_cache() -> Any:
         """
         Gets the current cache provider
         :return: a cache provider
@@ -167,7 +170,7 @@ class Broker:
         return 0
 
 
-def get_broker(list_key: str = None) -> Broker:
+def get_broker(list_key: str | None = None) -> Broker:
     """
     Gets the broker, which is always the ORM broker
     :param list_key: optional queue name

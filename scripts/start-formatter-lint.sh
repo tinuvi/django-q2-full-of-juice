@@ -7,3 +7,4 @@ set -e
 
 ruff check --fix --exit-non-zero-on-fix
 ruff format
+pyrefly check

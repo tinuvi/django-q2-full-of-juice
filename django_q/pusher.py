@@ -1,4 +1,3 @@
-from multiprocessing import Event
 from multiprocessing.process import current_process
 from multiprocessing.queues import Queue
 from time import sleep
@@ -26,7 +25,7 @@ except ModuleNotFoundError:
     setproctitle = None
 
 
-def pusher(task_queue: Queue, event: Event, broker: Broker = None):
+def pusher(task_queue: Queue, event, broker: Broker = None):
     """
     Pulls tasks of the broker and puts them in the task queue
     :type broker:

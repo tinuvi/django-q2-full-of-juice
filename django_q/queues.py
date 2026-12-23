@@ -4,6 +4,7 @@ https://github.com/althonos/pronto/commit/3384010dfb4fc7c66a219f59276adef3288a88
 """
 
 import multiprocessing.queues
+from typing import Any
 
 from django_q.processes import get_context
 
@@ -54,7 +55,8 @@ class Queue(multiprocessing.queues.Queue):
         self.size = SharedCounter(0)
 
     def __getstate__(self):
-        return super(Queue, self).__getstate__() + (self.size,)
+        state: Any = super(Queue, self).__getstate__()
+        return state + (self.size,)
 
     def __setstate__(self, state):
         super(Queue, self).__setstate__(state[:-1])

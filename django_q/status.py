@@ -1,6 +1,6 @@
 import math
 import socket
-from typing import Union
+from typing import Any, Union
 
 from django.utils import timezone
 
@@ -18,7 +18,7 @@ class Status:
 
     def __init__(self, pid, cluster_id):
         self.workers = []
-        self.tob = None
+        self.tob: Any = None
         self.reincarnations = 0
         self.pid = pid
         self.cluster_id = cluster_id
@@ -92,7 +92,7 @@ class Stat(Status):
         return self.done_q_size + self.task_q_size == 0
 
     @staticmethod
-    def get(pid: int, cluster_id: str, broker: Broker = None) -> Union[Status, None]:
+    def get(pid, cluster_id, broker: Broker = None) -> Union[Status, None]:
         """
         gets the current status for the cluster
         :param pid:
