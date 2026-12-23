@@ -7,7 +7,7 @@ and this project adheres to [Semantic Versioning](https://semver.org/spec/v2.0.0
 ## [Unreleased]
 
 ### Fixed
-- Monthly, bimonthly, quarterly and yearly schedules keep their day in the [`time_zone`](https://tinuvi.github.io/django-q2-full-of-juice/configure/#time_zone) of the project. The months were counted in UTC, so a run on January 28 at 22:00 in São Paulo was followed by one on February 27. A yearly one also keeps its hour when the clock changes.
+- Monthly, bimonthly, quarterly and yearly schedules keep their day in the [`time_zone`](https://tinuvi.github.io/django-q2-full-of-juice/configure/#time_zone) of the project. The months were counted in UTC, so a run on January 28 at 22:00 in São Paulo was followed by one on February 27. A yearly one also keeps its hour when the clock changes, [unless the clock skips it](https://tinuvi.github.io/django-q2-full-of-juice/configure/#time_zone).
   - A schedule that has already moved stays on its new day until you change its `next_run`.
   - One that runs late on the last day of the month could stay there by accident, because in UTC that was the 1st. It now moves to the 28th after February, [as documented](https://tinuvi.github.io/django-q2-full-of-juice/schedules/#last_day_of_the_month). To always run on the last day, use a cron expression such as `0 22 L * *`.
 - `timeout=None` in a task no longer kills the worker. It leaves the `timeout` of the cluster, as when there is none in the task. `-1` is no timeout.
