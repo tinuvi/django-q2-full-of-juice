@@ -51,7 +51,7 @@ Pass `--run-once` to have the cluster process the currently queued tasks and the
 python manage.py qcluster --run-once
 ```
 
-In a test, use a `TransactionTestCase`. The cluster is another process: it does not see what a `TestCase` keeps in its transaction, and that transaction is lost.
+In a test, use a `TransactionTestCase`. The cluster is another process, which does not see what a `TestCase` keeps in its transaction. With the `fork` start method, that transaction is lost too.
 
 ## Multiple Clusters
 

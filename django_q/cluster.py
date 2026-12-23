@@ -38,7 +38,12 @@ from django_q.conf import (
 from django_q.heartbeat import Heartbeat
 from django_q.humanhash import humanize
 from django_q.monitor import monitor
-from django_q.processes import check_settings, freeze_heap, get_context
+from django_q.processes import (
+    check_settings,
+    effective_start_method,
+    freeze_heap,
+    get_context,
+)
 from django_q.pusher import pusher
 from django_q.queues import Queue
 from django_q.scheduler import scheduler
@@ -158,7 +163,8 @@ class Cluster:
             self.stop_event = None
             logger.info(_("Q Cluster %(name)s has stopped.") % {"name": self.name})
             return self.pid
-        close_idle_connections()
+        if effective_start_method() == "fork":
+            close_idle_connections()
         self.sentinel.start()
         if self.stop_requested:
             # during the fork, when the signal handler had no sentinel to stop yet
