@@ -128,6 +128,8 @@ task.save()
 
 As you can see you can easily turn a cached result into a permanent database result by calling `save()` on it.
 
+A `hook` is called as soon as the result is in the cache. The task it gets is not in the database, and `save()` calls the hook again.
+
 This also works for group actions:
 
 ```python

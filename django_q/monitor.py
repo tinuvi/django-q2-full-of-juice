@@ -16,7 +16,12 @@ from django_q.brokers import Broker, get_broker
 from django_q.conf import Conf, logger, setproctitle
 from django_q.models import Success, Task
 from django_q.options import drop_unknown_options, link_options
-from django_q.signals import post_chain_progress, post_execute, pre_chain_progress
+from django_q.signals import (
+    call_hook,
+    post_chain_progress,
+    post_execute,
+    pre_chain_progress,
+)
 from django_q.signing import SignedPackage
 from django_q.tasks import async_chain
 from django_q.utils import close_old_django_connections, get_func_repr
@@ -242,3 +247,32 @@ def save_cached(task, broker: Broker):
         broker.cache.set(task_key, SignedPackage.dumps(task), timeout)
     except Exception:
         logger.exception("Could not save task result")
+        return
+    if task.get("hook"):
+        call_cached_hook(task)
+
+
+def call_cached_hook(task):
+    """
+    Call the hook of a task that is only in the cache. The one of any other is called
+    when the task is saved to the database.
+    """
+    if not task.get("sync", False):
+        close_old_django_connections()
+    call_hook(
+        sender=Task,
+        instance=Task(
+            id=task["id"],
+            name=task["name"],
+            func=get_func_repr(task["func"]),
+            hook=task["hook"],
+            args=task["args"],
+            kwargs=task["kwargs"],
+            cluster=task.get("cluster"),
+            started=task["started"],
+            stopped=task["stopped"],
+            result=task["result"],
+            group=task.get("group"),
+            success=task["success"],
+        ),
+    )

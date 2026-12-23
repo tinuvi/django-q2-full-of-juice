@@ -32,7 +32,7 @@ from tasks_app.tasks import HOOK_AUDIT_PREFIX, HOOK_REGISTRY, TASK_REGISTRY
 
 _logger = logging.getLogger("tasks_app")
 
-_OPTIONAL_ASYNC_TASK_KEYS = ("timeout", "save", "ack_failure")
+_OPTIONAL_ASYNC_TASK_KEYS = ("timeout", "save", "ack_failure", "cached")
 
 
 def health(_request):

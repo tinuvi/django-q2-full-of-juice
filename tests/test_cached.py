@@ -7,7 +7,7 @@ from django.test import TransactionTestCase, override_settings
 
 from django_q.brokers import get_broker
 from django_q.conf import Conf
-from django_q.models import Schedule
+from django_q.models import Schedule, Task
 from django_q.monitor import monitor
 from django_q.pusher import pusher
 from django_q.queues import Queue
@@ -28,9 +28,25 @@ from django_q.tasks import (
 )
 from django_q.worker import worker
 
+HOOKED = []
+CALLS = []
+
 
 def _sleeping_func(_):
     time.sleep(1)
+
+
+def _hook(task):
+    # the database, as a hook would
+    HOOKED.append((task, Task.objects.count()))
+
+
+def _recording_hook(task):
+    CALLS.append("hook")
+
+
+def _failing_hook(task):
+    raise RuntimeError("the hook failed")
 
 
 class CachedTests(TransactionTestCase):
@@ -247,3 +263,84 @@ class CachedTests(TransactionTestCase):
             a = AsyncTask("math.floor", 1.5)
             a.run()
             self.assertEqual(a.result(), 1)
+
+
+class HookOfACachedTaskTests(TransactionTestCase):
+    HOOK = "tests.test_cached._hook"
+
+    def setUp(self):
+        get_broker().cache.clear()
+        HOOKED.clear()
+
+    def run_the_queue(self):
+        task_queue, result_queue, stop = Queue(), Queue(), Event()
+        stop.set()
+        pusher(task_queue, stop)
+        task_queue.put("STOP")
+        worker(task_queue, result_queue, Value("f", -1))
+        result_queue.put("STOP")
+        monitor(result_queue)
+
+    def test_the_hook_gets_the_task(self):
+        for hook in (self.HOOK, _hook):
+            with self.subTest(hook):
+                HOOKED.clear()
+                task_id = async_task(
+                    _sleeping_func, 0, cached=30, group="a", task_name="b", hook=hook
+                )
+
+                self.run_the_queue()
+
+                ((task, saved),) = HOOKED
+                self.assertEqual((task.id, task.name), (task_id, "b"))
+                self.assertEqual(task.func, "tests.test_cached._sleeping_func")
+                self.assertEqual((task.args, task.kwargs), ((0,), {}))
+                self.assertEqual((task.hook, task.group), (hook, "a"))
+                self.assertEqual(task.cluster, Conf.CLUSTER_NAME)
+                self.assertEqual((task.success, task.result), (True, None))
+                self.assertLess(task.started, task.stopped)
+                # it is only in the cache
+                self.assertEqual(saved, 0)
+                self.assertTrue(fetch(task_id, cached=True).success)
+
+    def test_the_hook_of_a_task_that_failed(self):
+        async_task("tests.tasks.raise_exception", cached=True, hook=self.HOOK)
+
+        self.run_the_queue()
+
+        ((task, _),) = HOOKED
+        self.assertFalse(task.success)
+        self.assertIn("this is an exception!", task.result)
+
+    def test_a_hook_that_fails_leaves_the_result(self):
+        with self.assertLogs("django-q", "ERROR") as logs:
+            task_id = async_task(
+                "math.floor", 1.5, cached=True, hook=_failing_hook, sync=True
+            )
+
+        self.assertIn("the hook failed", logs.output[0])
+        self.assertEqual(result(task_id, cached=True), 1)
+
+    def test_no_hook_without_a_result(self):
+        cache = get_broker().cache
+        with patch.object(type(cache), "set", side_effect=OSError("no space left")):
+            with self.assertLogs("django-q", "ERROR"):
+                async_task("math.floor", 1.5, cached=True, hook=self.HOOK, sync=True)
+
+        self.assertEqual(HOOKED, [])
+
+    def test_the_hook_does_not_get_an_old_connection(self):
+        for sync, closed in ((False, 1), (True, 0)):
+            with self.subTest(sync=sync):
+                CALLS.clear()
+                with patch(
+                    "django_q.monitor.close_old_django_connections",
+                    lambda: CALLS.append("closed"),
+                ):
+                    async_task(
+                        "math.floor", 1.5, cached=True, sync=sync, hook=_recording_hook
+                    )
+                    if not sync:
+                        self.run_the_queue()
+
+                self.assertEqual(CALLS, ["closed"] * closed + ["hook"])
