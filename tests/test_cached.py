@@ -1,6 +1,7 @@
 import time
 from contextlib import contextmanager
 from copy import deepcopy
+from functools import partial
 from multiprocessing import Event, Value
 from unittest.mock import patch
 
@@ -25,9 +26,13 @@ from django_q.tasks import (
     delete_cached,
     delete_group,
     fetch,
+    fetch_cached,
     fetch_group,
+    fetch_group_cached,
     result,
+    result_cached,
     result_group,
+    result_group_cached,
 )
 from django_q.worker import worker
 
@@ -304,7 +309,12 @@ class Clock:
 
 
 class ReadACachedGroupTests(TransactionTestCase):
-    READERS = (result_group, fetch_group)
+    READERS = (
+        result_group_cached,
+        partial(result_group, cached=True),
+        fetch_group_cached,
+        partial(fetch_group, cached=True),
+    )
 
     def setUp(self):
         get_broker().cache.clear()
@@ -317,7 +327,7 @@ class ReadACachedGroupTests(TransactionTestCase):
             patch("django_q.tasks.time", clock.time),
             patch("django_q.tasks.sleep", clock.sleep),
         ):
-            return reader("g", cached=True, **kwargs)
+            return reader("g", **kwargs)
 
     def test_every_field_of_the_tasks(self):
         task_id = async_task(
@@ -346,18 +356,27 @@ class ReadACachedGroupTests(TransactionTestCase):
 
     def test_no_group(self):
         for reader in self.READERS:
-            for wait, slept in ((0, 0), (55, 60)):
-                with self.subTest(reader.__name__, wait=wait):
+            for options, slept in (({}, 0), ({"wait": 0}, 0), ({"wait": 55}, 60)):
+                with self.subTest(reader=reader, **options):
                     clock = Clock()
 
-                    self.assertIsNone(self.read(reader, clock, wait=wait))
+                    self.assertIsNone(self.read(reader, clock, **options))
+                    self.assertEqual(clock.slept, slept)
+
+    def test_no_task(self):
+        for reader in (fetch_cached, partial(fetch, cached=True), result_cached):
+            for options, slept in (({}, 0), ({"wait": 0}, 0), ({"wait": 55}, 60)):
+                with self.subTest(reader=reader, **options):
+                    clock = Clock()
+
+                    self.assertIsNone(self.read(reader, clock, **options))
                     self.assertEqual(clock.slept, slept)
 
     def test_what_is_there_does_not_wait(self):
         self.run_task()
         for reader in self.READERS:
             for options in ({}, {"wait": 55}, {"count": 1}, {"count": 1, "wait": 55}):
-                with self.subTest(reader.__name__, **options):
+                with self.subTest(reader=reader, **options):
                     clock = Clock()
 
                     self.assertEqual(len(self.read(reader, clock, **options)), 1)
@@ -366,7 +385,7 @@ class ReadACachedGroupTests(TransactionTestCase):
     def test_less_than_the_count_when_the_wait_ends(self):
         self.run_task()
         for reader in self.READERS:
-            with self.subTest(reader.__name__):
+            with self.subTest(reader=reader):
                 clock = Clock()
 
                 self.assertEqual(len(self.read(reader, clock, count=2, wait=55)), 1)
@@ -375,7 +394,7 @@ class ReadACachedGroupTests(TransactionTestCase):
     def test_a_wait_without_an_end(self):
         for reader in self.READERS:
             for options in ({"wait": -1}, {"count": 2}, {"count": 2, "wait": -1}):
-                with self.subTest(reader.__name__, **options):
+                with self.subTest(reader=reader, **options):
                     get_broker().cache.clear()
                     count = options.get("count", 1)
                     clock = Clock({n * 100: self.run_task for n in range(1, count + 1)})
@@ -385,16 +404,25 @@ class ReadACachedGroupTests(TransactionTestCase):
 
     def test_the_failures(self):
         self.run_task()
-        async_task("tests.tasks.raise_exception", group="g", cached=60)
-        run_the_queue()
-        for reader, by_default in ((result_group, 1), (fetch_group, 2)):
+        for _ in range(2):
+            failed = async_task("tests.tasks.raise_exception", group="g", cached=60)
+            run_the_queue()
+        for reader, by_default in zip(self.READERS, (1, 1, 3, 3), strict=True):
             for options, found in (
                 ({}, by_default),
                 ({"failures": False}, 1),
-                ({"failures": True}, 2),
+                ({"failures": True}, 3),
             ):
-                with self.subTest(reader.__name__, **options):
+                with self.subTest(reader=reader, **options):
                     self.assertEqual(len(self.read(reader, Clock(), **options)), found)
+
+        self.assertEqual(
+            [task.success for task in fetch_group("g", cached=True)],
+            [True, False, False],
+        )
+        self.assertFalse(fetch(failed, cached=True).success)
+        self.assertEqual(count_group("g", cached=True), 3)
+        self.assertEqual(count_group("g", cached=True, failures=True), 2)
 
 
 class WhatGoesToTheCacheTests(TransactionTestCase):
@@ -605,17 +633,17 @@ class HookOfACachedTaskTests(TransactionTestCase):
         self.assertEqual(HOOKED, [])
 
     def test_the_hook_does_not_get_an_old_connection(self):
-        for sync, closed in ((False, 1), (True, 0)):
-            with self.subTest(sync=sync):
+        for options, closed in (({}, 1), ({"sync": False}, 1), ({"sync": True}, 0)):
+            with self.subTest(**options):
                 CALLS.clear()
                 with patch(
                     "django_q.monitor.close_old_django_connections",
                     lambda: CALLS.append("closed"),
                 ):
                     async_task(
-                        "math.floor", 1.5, cached=True, sync=sync, hook=_recording_hook
+                        "math.floor", 1.5, cached=True, hook=_recording_hook, **options
                     )
-                    if not sync:
+                    if closed:
                         run_the_queue()
 
                 self.assertEqual(CALLS, ["closed"] * closed + ["hook"])
