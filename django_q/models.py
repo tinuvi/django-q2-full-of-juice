@@ -365,14 +365,16 @@ class Schedule(models.Model):
                 )
             return conf.croniter(self.cron, localtime()).get_next(datetime)
 
+        # the clock can change in between without making a difference to these two
+        if self.schedule_type == self.MINUTES:
+            return next_run + timedelta(minutes=(self.minutes or 1))
+        if self.schedule_type == self.HOURLY:
+            return next_run + timedelta(hours=1)
+
         # months and years are counted on the local date, which can be another one in UTC
         local_run = localtime(next_run)
 
-        if self.schedule_type == self.MINUTES:
-            add = timedelta(minutes=(self.minutes or 1))
-        elif self.schedule_type == self.HOURLY:
-            add = timedelta(hours=1)
-        elif self.schedule_type == self.DAILY:
+        if self.schedule_type == self.DAILY:
             add = timedelta(days=1)
         elif self.schedule_type == self.WEEKLY:
             add = timedelta(weeks=1)
@@ -390,20 +392,16 @@ class Schedule(models.Model):
         # add normal timedelta, we will correct this later based on timezone
         next_run += add
 
-        # DST differencers don't matter with minutes, hourly or yearly, so skip those
-        if self.schedule_type not in [self.MINUTES, self.HOURLY, self.YEARLY]:
-            # Get localtimes and then remove the tzinfo, so we can get the actual difference
-            current_next_run = localtime(next_run - add).replace(tzinfo=None)
-            new_next_run = localtime(next_run).replace(tzinfo=None)
+        # Get localtimes and then remove the tzinfo, so we can get the actual difference
+        current_next_run = localtime(next_run - add).replace(tzinfo=None)
+        new_next_run = localtime(next_run).replace(tzinfo=None)
 
-            # get the difference between them, this should be (-)1 or (-)0.5 hour
-            # based on DST active or not
-            extra_diff = (new_next_run - current_next_run) - add
+        # get the difference between them, this should be (-)1 or (-)0.5 hour
+        # based on DST active or not
+        extra_diff = (new_next_run - current_next_run) - add
 
-            # subtract difference
-            next_run -= extra_diff
-
-        return next_run
+        # subtract difference
+        return next_run - extra_diff
 
     def success(self):
         if self.task and Task.objects.filter(id=self.task):

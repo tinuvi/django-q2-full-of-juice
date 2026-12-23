@@ -461,8 +461,8 @@ class LocalDateTests(unittest.TestCase):
             (Schedule.MONTHLY, "2027-01-28 22:00"),
             (Schedule.BIMONTHLY, "2026-12-28 22:00"),
             (Schedule.QUARTERLY, "2026-11-28 22:00"),
-            # in UTC it is the 29th of February
             (Schedule.YEARLY, "2026-02-28 22:00"),
+            # in UTC it is the 29th of February
             (Schedule.YEARLY, "2028-02-28 22:00"),
         ):
             expected = "2029-02-28 22:00" if run[:4] == "2028" else "2027-02-28 22:00"
@@ -474,6 +474,22 @@ class LocalDateTests(unittest.TestCase):
         self.assert_next_run(
             "Europe/Amsterdam", Schedule.MONTHLY, "2026-03-01 00:30", "2026-04-01 00:30"
         )
+
+    def test_the_clock_changes_between_two_years(self):
+        # in 2029 the clock is already one hour ahead on that day
+        self.assert_next_run(
+            "America/New_York", Schedule.YEARLY, "2028-03-11 23:30", "2029-03-11 23:30"
+        )
+
+    def test_minutes_and_hours_take_a_naive_date(self):
+        run = datetime(2027, 1, 28, 22)
+        for schedule_type, expected in (
+            (Schedule.MINUTES, datetime(2027, 1, 28, 22, 5)),
+            (Schedule.HOURLY, datetime(2027, 1, 28, 23)),
+        ):
+            with self.subTest(schedule_type):
+                schedule = Schedule(schedule_type=schedule_type, minutes=5)
+                self.assertEqual(schedule.calculate_next_run(run), expected)
 
 
 class LocaltimeTests(unittest.TestCase):
