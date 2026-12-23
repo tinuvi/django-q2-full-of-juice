@@ -128,7 +128,9 @@ task.save()
 
 As you can see you can easily turn a cached result into a permanent database result by calling `save()` on it.
 
-A `hook` is called as soon as the result is in the cache. The task it gets is not in the database, and `save()` calls the hook again.
+A `hook` is called every time a result gets to the cache. A task that fails calls it again on each retry, and [`max_attempts`](configure.md#max_attempts) does not limit the retries of a cached task.
+
+The task the hook gets is not in the database, and saving it calls the hook again. To save it there, set `task.hook = None` before `task.save()`.
 
 This also works for group actions:
 

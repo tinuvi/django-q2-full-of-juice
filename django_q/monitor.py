@@ -249,7 +249,11 @@ def save_cached(task, broker: Broker):
         logger.exception("Could not save task result")
         return
     if task.get("hook"):
-        call_cached_hook(task)
+        # outside, an error would end the monitor before the task leaves the queue
+        try:
+            call_cached_hook(task)
+        except Exception:
+            logger.exception("Could not call the hook of a cached task")
 
 
 def call_cached_hook(task):

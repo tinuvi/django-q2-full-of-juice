@@ -47,6 +47,13 @@ def run_the_queue():
     monitor(result_queue)
 
 
+def _saving_hook(task):
+    HOOKED.append(task)
+    # or it would be called again
+    task.hook = None
+    task.save()
+
+
 def _hook(task):
     # the database, as a hook would
     HOOKED.append((task, Task.objects.count()))
@@ -397,6 +404,25 @@ class HookOfACachedTaskTests(TransactionTestCase):
 
         self.assertIn("the hook failed", logs.output[0])
         self.assertEqual(result(task_id, cached=True), 1)
+
+    def test_a_hook_that_can_not_be_imported_leaves_the_monitor_alive(self):
+        task_id = async_task("math.floor", 1.5, cached=True, hook="settings.of_a.hook")
+        with patch("django_q.signals.importlib") as importlib:
+            importlib.import_module.side_effect = KeyError("NOT_IN_THE_ENVIRONMENT")
+            with self.assertLogs("django-q", "ERROR") as logs:
+                run_the_queue()
+
+        self.assertIn("NOT_IN_THE_ENVIRONMENT", logs.output[0])
+        self.assertEqual(result(task_id, cached=True), 1)
+        self.assertFalse(OrmQ.objects.exists())
+
+    def test_a_hook_that_saves_the_task(self):
+        task_id = async_task("math.floor", 1.5, cached=30, hook=_saving_hook)
+
+        run_the_queue()
+
+        self.assertEqual(len(HOOKED), 1)
+        self.assertEqual(result(task_id), 1)
 
     def test_no_hook_without_a_result(self):
         cache = get_broker().cache
