@@ -7,7 +7,6 @@ functions. For tighter control over the output, see :class:`HumanHasher`.
 
 import operator
 import uuid as uuidlib
-from argparse import ArgumentError
 from functools import reduce
 
 DEFAULT_WORDLIST = (
@@ -286,7 +285,7 @@ class HumanHasher:
 
     def __init__(self, wordlist=DEFAULT_WORDLIST):
         if len(wordlist) != 256:
-            raise ArgumentError("Wordlist must have exactly 256 items")
+            raise ValueError("Wordlist must have exactly 256 items")
         self.wordlist = wordlist
 
     def humanize(self, hexdigest, words=4, separator="-"):

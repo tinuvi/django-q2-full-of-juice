@@ -234,7 +234,10 @@ def validate_cron(value):
 
 
 def validate_kwarg(value):
-    return value.isidentifier() and not iskeyword(value)
+    if not value.isidentifier() or iskeyword(value):
+        raise ValidationError(
+            _("%(value)r can not be the name of an argument"), params={"value": value}
+        )
 
 
 class Schedule(models.Model):

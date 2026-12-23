@@ -1,8 +1,10 @@
 import time
+from contextlib import contextmanager
 from copy import deepcopy
 from multiprocessing import Event, Value
 from unittest.mock import patch
 
+from django.core.cache.backends.base import DEFAULT_TIMEOUT
 from django.test import TransactionTestCase, override_settings
 
 from django_q.brokers import get_broker
@@ -11,6 +13,7 @@ from django_q.models import OrmQ, Schedule, Task
 from django_q.monitor import monitor
 from django_q.pusher import pusher
 from django_q.queues import Queue
+from django_q.signing import SignedPackage
 from django_q.tasks import (
     AsyncTask,
     Chain,
@@ -281,6 +284,175 @@ class CachedTests(TransactionTestCase):
             a = AsyncTask("math.floor", 1.5)
             a.run()
             self.assertEqual(a.result(), 1)
+
+
+class Clock:
+    """Stands in for the time of `django_q.tasks`: only a sleep moves it."""
+
+    def __init__(self, on_sleep=None):
+        self.slept = 0
+        self.on_sleep = on_sleep or {}
+
+    def time(self):
+        return 1000 + self.slept / 1000
+
+    def sleep(self, seconds):
+        self.slept += round(seconds * 1000)
+        if self.slept > 500:
+            raise AssertionError("it waits for too long")
+        self.on_sleep.get(self.slept, lambda: None)()
+
+
+class ReadACachedGroupTests(TransactionTestCase):
+    READERS = (result_group, fetch_group)
+
+    def setUp(self):
+        get_broker().cache.clear()
+
+    def run_task(self):
+        async_task("math.floor", 1.5, group="g", cached=60, sync=True)
+
+    def read(self, reader, clock, **kwargs):
+        with (
+            patch("django_q.tasks.time", clock.time),
+            patch("django_q.tasks.sleep", clock.sleep),
+        ):
+            return reader("g", cached=True, **kwargs)
+
+    def test_every_field_of_the_tasks(self):
+        task_id = async_task(
+            "tests.tasks.word_multiply",
+            "ab",
+            word="cd",
+            group="g",
+            cached=60,
+            sync=True,
+            task_name="n",
+            hook="tests.test_cached._hook",
+            cluster="long",
+        )
+
+        for (task,) in (
+            fetch_group("g", cached=True),
+            [fetch(task_id, cached=True)],
+        ):
+            self.assertEqual((task.id, task.name, task.group), (task_id, "n", "g"))
+            self.assertEqual(task.func, "tests.tasks.word_multiply")
+            self.assertEqual((task.args, task.kwargs), (("ab",), {"word": "cd"}))
+            self.assertEqual(task.hook, "tests.test_cached._hook")
+            self.assertEqual(task.cluster, "long")
+            self.assertEqual((task.success, task.result), (True, "abab"))
+            self.assertLess(task.started, task.stopped)
+
+    def test_no_group(self):
+        for reader in self.READERS:
+            for wait, slept in ((0, 0), (55, 60)):
+                with self.subTest(reader.__name__, wait=wait):
+                    clock = Clock()
+
+                    self.assertIsNone(self.read(reader, clock, wait=wait))
+                    self.assertEqual(clock.slept, slept)
+
+    def test_what_is_there_does_not_wait(self):
+        self.run_task()
+        for reader in self.READERS:
+            for options in ({}, {"wait": 55}, {"count": 1}, {"count": 1, "wait": 55}):
+                with self.subTest(reader.__name__, **options):
+                    clock = Clock()
+
+                    self.assertEqual(len(self.read(reader, clock, **options)), 1)
+                    self.assertEqual(clock.slept, 0)
+
+    def test_less_than_the_count_when_the_wait_ends(self):
+        self.run_task()
+        for reader in self.READERS:
+            with self.subTest(reader.__name__):
+                clock = Clock()
+
+                self.assertEqual(len(self.read(reader, clock, count=2, wait=55)), 1)
+                self.assertEqual(clock.slept, 60)
+
+    def test_a_wait_without_an_end(self):
+        for reader in self.READERS:
+            for options in ({"wait": -1}, {"count": 2}, {"count": 2, "wait": -1}):
+                with self.subTest(reader.__name__, **options):
+                    get_broker().cache.clear()
+                    count = options.get("count", 1)
+                    clock = Clock({n * 100: self.run_task for n in range(1, count + 1)})
+
+                    self.assertEqual(len(self.read(reader, clock, **options)), count)
+                    self.assertEqual(clock.slept, count * 100)
+
+    def test_the_failures(self):
+        self.run_task()
+        async_task("tests.tasks.raise_exception", group="g", cached=60)
+        run_the_queue()
+        for reader, by_default in ((result_group, 1), (fetch_group, 2)):
+            for options, found in (
+                ({}, by_default),
+                ({"failures": False}, 1),
+                ({"failures": True}, 2),
+            ):
+                with self.subTest(reader.__name__, **options):
+                    self.assertEqual(len(self.read(reader, Clock(), **options)), found)
+
+
+class WhatGoesToTheCacheTests(TransactionTestCase):
+    def setUp(self):
+        self.broker = get_broker()
+        self.broker.cache.clear()
+
+    @contextmanager
+    def recorded(self):
+        """The timeout of each key that is written, without the prefix of the broker."""
+        written = {}
+        cache_class = type(self.broker.cache)
+        write = cache_class.set
+
+        def record(cache, key, value, timeout=DEFAULT_TIMEOUT, **kwargs):
+            written[key.removeprefix(f"{self.broker.list_key}:")] = timeout
+            write(cache, key, value, timeout, **kwargs)
+
+        with patch.object(cache_class, "set", record):
+            yield written
+
+    def cached(self, key):
+        return self.broker.cache.get(f"{self.broker.list_key}:{key}")
+
+    def test_the_timeout(self):
+        for given, timeout in ((60, 60), (True, None)):
+            with self.subTest(given), self.recorded() as written:
+                task_id = async_task(
+                    "math.floor", 1.5, group="g", cached=given, sync=True
+                )
+
+                self.assertEqual(written, {"g:keys": timeout, task_id: timeout})
+
+    def test_an_iter(self):
+        with self.recorded() as written:
+            iter_id = async_iter("math.floor", [1.5, 2.5], cached=60, sync=True)
+
+        # the parts have to be there when the last one is done
+        parts = set(written.values())
+        self.assertEqual(written.pop(iter_id), 60)
+        self.assertEqual(parts, {60, None})
+        self.assertEqual(set(written.values()), {None})
+        for key in written:
+            self.assertIsNone(self.cached(key), key)
+        package = SignedPackage.loads(self.cached(iter_id))
+        self.assertEqual(package["id"], iter_id)
+        self.assertEqual(package["args"], [1.5, 2.5])
+        self.assertCountEqual(package["result"], [1, 2])
+        for option in ("group", "iter_count", "iter_cached"):
+            self.assertNotIn(option, package)
+
+    def test_an_iter_that_goes_to_the_database(self):
+        iter_id = async_iter("math.floor", [1.5, 2.5], sync=True)
+
+        self.assertIsNone(self.cached(iter_id))
+        task = fetch(iter_id)
+        self.assertEqual(task.args, [1.5, 2.5])
+        self.assertIsNone(task.group)
 
 
 class QuerysetAsAResultTests(TransactionTestCase):

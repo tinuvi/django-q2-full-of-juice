@@ -496,6 +496,7 @@ def fetch_cached(task_id, wait=0, broker=None):
                 started=task["started"],
                 stopped=task["stopped"],
                 result=task["result"],
+                group=task.get("group"),
                 success=task["success"],
             )
         if (time() - start) * 1000 >= wait >= 0:
