@@ -685,8 +685,9 @@ def async_iter(func, args_iter, **kwargs):
     if options.get("cached", None):
         options["iter_cached"] = options["cached"]
     options["cached"] = True
-    # save the original arguments
-    broker = options["broker"]
+    # save the original arguments, where the monitor is going to look for them. In sync
+    # mode it is always the one of the default cluster.
+    broker = get_broker() if options.get("sync", Conf.SYNC) else options["broker"]
     broker.cache.set(
         f"{broker.list_key}:{iter_group}:args",
         SignedPackage.dumps(args_iter),

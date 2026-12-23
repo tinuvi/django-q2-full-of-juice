@@ -228,6 +228,30 @@ class ClusterOfAnIterTests(TransactionTestCase):
                     run_the_queue("long")
                 self.assertCountEqual(result(group), [1, 2])
 
+    def test_in_sync_mode(self):
+        # nothing goes to a cluster, and the monitor is the one of the default
+        options = {"cluster": "long", "sync": True}
+        for name, enqueue in {
+            "keyword": lambda: async_iter("math.floor", [1.5, 2.5], **options),
+            "q_options": lambda: async_iter(
+                "math.floor", [1.5, 2.5], q_options=options
+            ),
+            "broker": lambda: async_iter(
+                "math.floor", [1.5, 2.5], broker=get_broker("long"), sync=True
+            ),
+            "Iter": lambda: Iter(
+                "math.floor", [1.5, 2.5], kwargs={"cluster": "long"}, sync=True
+            ).run(),
+        }.items():
+            with self.subTest(name):
+                self.assertEqual(result(enqueue()), [1, 2])
+        with self.subTest("setting"), patch.object(Conf, "SYNC", True):
+            group = async_iter("math.floor", [1.5, 2.5], cluster="long")
+            self.assertEqual(result(group), [1, 2])
+        with self.subTest("cached"):
+            group = async_iter("math.floor", [1.5, 2.5], cached=60, **options)
+            self.assertEqual(result(group, cached=True), [1, 2])
+
     def test_the_broker_wins(self):
         # as in async_task
         given = {"broker": get_broker("mine"), "cluster": "long"}
