@@ -65,6 +65,10 @@ You can change this by setting the [catch_up](configure.md#catch_up) configurati
 The scheduler will then skip execution of scheduled events in the past.
 Instead those tasks will run once when the cluster starts again and the scheduler will find the next available slot in the future according to original schedule parameters.
 
+!!! note "Cron schedules do not catch up"
+    A schedule of type [`CRON`](#schedule-cron) skips the times it missed, whatever `catch_up` says.
+    It runs once when the cluster starts again, and then at the next time of its expression.
+
 When [catch_up](configure.md#catch_up) is to `True` it may be useful for the task to know what was the date and time it was originally intended to run at.
 To achieve this, pass an identifier name to parameter `intended_date_kwarg` when creating the schedule. The intended datetime will then be passed - in isoformat string - as
 a kwarg with that identifier name to the task that has been created.
@@ -159,8 +163,6 @@ if has_pending_run('pending emails'):
 ```
 
 Called by the task itself it is `True`, because of its own run, unless it runs [inline](tasks.md#synchronous-testing). In a receiver of [pre_enqueue](signals.md) the run is not in the queue yet, so it does not count. It needs the schedules and the queue in the same database, so it does not work when [orm](configure.md#orm) selects another one. It does not see the runs that a version before `0.5.0` put in the queue.
-
-These guarantees were made for PostgreSQL, and tested on it.
 
 ## Ending a schedule from its task
 

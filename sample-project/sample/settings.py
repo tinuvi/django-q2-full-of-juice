@@ -1,8 +1,7 @@
 """Minimal Django settings for the django-q2 sample project.
 
-The queue lives in the database, so the sample stack stays single-image with
-no external service. The web and worker containers share a SQLite file via a
-docker volume.
+The queue lives in PostgreSQL, the only database the library supports. The web
+and worker containers also share a docker volume, for the file cache.
 """
 
 import os
@@ -39,13 +38,11 @@ TEMPLATES = [
 
 DATABASES = {
     "default": {
-        "ENGINE": "django.db.backends.sqlite3",
-        "NAME": str(DATA_DIR / "db.sqlite3"),
-        "OPTIONS": {
-            # WAL lets the web and worker processes read/write the same file safely.
-            "init_command": "PRAGMA journal_mode=WAL;",
-            "timeout": 20,
-        },
+        "ENGINE": "django.db.backends.postgresql",
+        "HOST": "postgres",
+        "NAME": "django_q",
+        "USER": "django_q",
+        "PASSWORD": "django_q",
     },
 }
 
