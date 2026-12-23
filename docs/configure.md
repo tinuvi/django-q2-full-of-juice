@@ -295,8 +295,9 @@ The label used for the Django Admin page. Defaults to `'Django Q'`
 <a id="catch_up"></a>
 ## catch_up
 
-The default behavior for schedules that didn't run while a cluster was down, is to play catch up and execute all the missed time slots until things are back on schedule. [Cron](schedules.md#schedule-cron) schedules are the exception: they skip the times they missed.
+The default behavior for schedules that didn't run while a cluster was down, is to play catch up and execute all the missed time slots until things are back on schedule.
 You can override this behavior by setting `catch_up` to `False`. This will make those schedules run only once when the cluster starts and normal scheduling resumes.
+[Cron](schedules.md#schedule-cron) schedules are the exception: they skip the times they missed, whatever the value.
 Defaults to `True`.
 
 <a id="orm_configuration"></a>

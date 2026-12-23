@@ -63,7 +63,6 @@ target/
 
 dev-requirements.txt
 dev-requirements.in
-db.sqlite3
 *.ipynb
 *.rdb
 .venv

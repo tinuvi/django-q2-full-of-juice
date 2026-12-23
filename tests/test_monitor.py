@@ -56,7 +56,7 @@ class MonitorTests(TransactionTestCase):
 
     def test_info_shows_the_average_time_of_the_tasks(self):
         now = timezone.now()
-        for seconds in (1, 3):
+        for seconds in (1, 2.5):
             Task.objects.create(
                 id=uuid.uuid4().hex,
                 func="tests.tasks.countdown",
@@ -66,4 +66,4 @@ class MonitorTests(TransactionTestCase):
             )
         with redirect_stdout(StringIO()) as output:
             info()
-        self.assertIn("2.0000", output.getvalue())
+        self.assertRegex(output.getvalue(), r"(?<!-)1\.7500")

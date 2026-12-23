@@ -50,7 +50,7 @@ Django Q2 is tested for Python 3.12 and 3.13.
 
 - [PostgreSQL](https://www.postgresql.org)
 
-    The only supported database. The scheduler relies on its row locks, so that two clusters never run the same schedule at the same time.
+    The only supported database. The scheduler relies on its row locks, so that two clusters do not queue the same run of a schedule twice.
 
 - [Django](https://www.djangoproject.com)
 
