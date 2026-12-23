@@ -7,6 +7,7 @@ and this project adheres to [Semantic Versioning](https://semver.org/spec/v2.0.0
 ## [Unreleased]
 
 ### Removed
+- **Breaking:** the support for databases other than PostgreSQL, the only one the library is tested on. The scheduler relies on its row locks, which SQLite ignores. The code that made an exception for the others is gone, so with them [`end_schedule`](https://tinuvi.github.io/django-q2-full-of-juice/schedules/#end_schedule), for example, no longer works.
 - The translation catalogs. The library is available in English only. No version of `django-q2-full-of-juice` on PyPI had them compiled, so nothing changes unless your project compiled them itself, for example with `compilemessages` in a folder that has the virtual environment inside. Such a project now sees English in the admin and in the logs.
 
 ## [0.5.0](https://github.com/tinuvi/django-q2-full-of-juice/tree/0.5.0) (2026-12-22)

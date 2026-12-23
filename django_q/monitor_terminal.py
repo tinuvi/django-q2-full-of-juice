@@ -1,7 +1,6 @@
 from datetime import timedelta
 
 # django
-from django.db import connection
 from django.db.models import F, Sum
 from django.utils import timezone
 from django.utils.translation import gettext as _
@@ -232,16 +231,8 @@ def info(broker=None):
     tasks_per_day = last_tasks.count()
     if tasks_per_day > 0:
         # average execution time over the last 24 hours
-        if connection.vendor != "sqlite":
-            exec_time = last_tasks.aggregate(
-                time_taken=Sum(F("stopped") - F("started"))
-            )
-            exec_time = exec_time["time_taken"].total_seconds() / tasks_per_day
-        else:
-            # can't sum timedeltas on sqlite
-            for t in last_tasks:
-                exec_time += t.time_taken()
-            exec_time = exec_time / tasks_per_day
+        exec_time = last_tasks.aggregate(time_taken=Sum(F("stopped") - F("started")))
+        exec_time = exec_time["time_taken"].total_seconds() / tasks_per_day
         # tasks per second/minute/hour/day in the last 24 hours
         if tasks_per_day > 24 * 60 * 60:
             tasks_per = tasks_per_day / (24 * 60 * 60)

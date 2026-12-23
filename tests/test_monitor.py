@@ -1,9 +1,14 @@
 import uuid
+from contextlib import redirect_stdout
+from datetime import timedelta
+from io import StringIO
 
 from django.test import TransactionTestCase
+from django.utils import timezone
 
 from django_q.brokers import get_broker
 from django_q.cluster import Cluster
+from django_q.models import Task
 from django_q.monitor_terminal import get_ids, info, monitor
 from django_q.status import Stat
 from django_q.tasks import async_task
@@ -48,3 +53,17 @@ class MonitorTests(TransactionTestCase):
         for _ in range(24):
             do_sync()
         info()
+
+    def test_info_shows_the_average_time_of_the_tasks(self):
+        now = timezone.now()
+        for seconds in (1, 3):
+            Task.objects.create(
+                id=uuid.uuid4().hex,
+                func="tests.tasks.countdown",
+                started=now - timedelta(seconds=seconds),
+                stopped=now,
+                success=True,
+            )
+        with redirect_stdout(StringIO()) as output:
+            info()
+        self.assertIn("2.0000", output.getvalue())

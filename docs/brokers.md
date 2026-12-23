@@ -2,7 +2,7 @@
 
 The broker sits between your Django instances and your Django Q2 cluster instances; accepting, saving and delivering task packages.
 
-This fork supports a single broker: the Django ORM broker, which keeps the queue in a table of your database.
+This fork supports a single broker: the Django ORM broker, which keeps the queue in a table of your database. That database has to be PostgreSQL.
 There is nothing to choose and nothing to install: with no broker setting at all, the queue lives in the `default` database.
 
 !!! note "Looking for Redis, Amazon SQS, IronMQ or MongoDB?"

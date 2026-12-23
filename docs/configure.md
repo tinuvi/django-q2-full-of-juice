@@ -295,14 +295,14 @@ The label used for the Django Admin page. Defaults to `'Django Q'`
 <a id="catch_up"></a>
 ## catch_up
 
-The default behavior for schedules that didn't run while a cluster was down, is to play catch up and execute all the missed time slots until things are back on schedule.
+The default behavior for schedules that didn't run while a cluster was down, is to play catch up and execute all the missed time slots until things are back on schedule. [Cron](schedules.md#schedule-cron) schedules are the exception: they skip the times they missed.
 You can override this behavior by setting `catch_up` to `False`. This will make those schedules run only once when the cluster starts and normal scheduling resumes.
 Defaults to `True`.
 
 <a id="orm_configuration"></a>
 ## orm
 
-The alias of the database the [broker](brokers.md) keeps the queue in. Defaults to `'default'`, so a project with a single database has nothing to set:
+The alias of the database the [broker](brokers.md) keeps the queue in. Defaults to `'default'`, so a project with a single database has nothing to set. It has to be a PostgreSQL one:
 
 ```python
 # example with the queue in a database of its own

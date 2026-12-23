@@ -48,6 +48,10 @@ python manage.py migrate
 
 Django Q2 is tested for Python 3.12 and 3.13.
 
+- [PostgreSQL](https://www.postgresql.org)
+
+    The only supported database. The scheduler relies on its row locks, so that two clusters never run the same schedule at the same time.
+
 - [Django](https://www.djangoproject.com)
 
     Django Q2 aims to use as much of Django's standard offerings as possible. The code is tested against Django versions `5.0.x` and `6.0.x`.

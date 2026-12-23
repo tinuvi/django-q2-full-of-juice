@@ -33,9 +33,6 @@ def lock_within(seconds, rows):
 def statement_timeout(seconds, using):
     """Within a transaction, the longest that each statement can take."""
     connection = connections[using]
-    if connection.vendor != "postgresql":
-        yield
-        return
     with connection.cursor() as cursor:
         cursor.execute("SELECT current_setting('statement_timeout')")
         (before,) = cursor.fetchone()

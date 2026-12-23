@@ -61,11 +61,10 @@ const SAMPLE_PROJECT_URL = process.env.SAMPLE_PROJECT_URL ?? 'http://localhost:8
 // Debugging unexpected failures
 // ─────────────────────────────
 // If specs that normally pass start timing out on `waitForTask` /
-// `waitForGroupCount`, the sample-project's persistent SQLite volume
-// (`sample-data`) is the first suspect. Orphan schedules with remaining
-// repeats and retry-loop tasks from a previous *failed* run survive across
-// `docker compose --force-recreate` and keep firing into subsequent runs,
-// saturating the cluster. Wipe with:
+// `waitForGroupCount`, a stack left up by a previous *failed* run is the first
+// suspect. Its orphan schedules with remaining repeats and its retry-loop tasks
+// stay in the database for as long as the `postgres` container is up, and keep
+// firing into subsequent runs, saturating the cluster. Wipe with:
 //
 //     cd sample-project && docker compose down -v && docker compose up -d
 //

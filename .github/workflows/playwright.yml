@@ -30,7 +30,7 @@ jobs:
           cache: 'npm'
           cache-dependency-path: playwright/package-lock.json
 
-      - name: Bring up sample-project stack (web + worker)
+      - name: Bring up sample-project stack (postgres + web + worker)
         run: docker compose -f $COMPOSE_FILE up --build --detach --wait --wait-timeout 240
 
       - name: Wait for sample-project /health/ to be ready

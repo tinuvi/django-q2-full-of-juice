@@ -118,6 +118,7 @@ See the [package documentation](https://github.com/tinuvi/opentelemetry-instrume
 - Dropped support for Disque (hasn't been updated in a long time)
 - Dropped Redis, Arrow and Blessed dependencies
 - Supports the Django ORM broker only: the Redis, IronMQ, Amazon SQS and MongoDB brokers were removed, use upstream [django-q2](https://github.com/django-q2/django-q2) if you need one of them
+- Supports PostgreSQL only: the scheduler relies on its row locks
 - Available in English only: the translations were removed
 - Updated all current dependencies
 - Added tests for Django 4.x and 5.x
@@ -128,6 +129,7 @@ See the [changelog](https://github.com/tinuvi/django-q2-full-of-juice/blob/maste
 
 ## Requirements
 
+- [PostgreSQL](https://www.postgresql.org), the only supported database
 - [Django](https://www.djangoproject.com) >= 5.0
 - [Django-picklefield](https://github.com/gintas/django-picklefield)
 
@@ -138,7 +140,7 @@ Tested with:
 
 ## Broker
 
-- [Django ORM](https://tinuvi.github.io/django-q2-full-of-juice/brokers/#django-orm), the only broker: the queue is a table in your database, with nothing else to install or run.
+- [Django ORM](https://tinuvi.github.io/django-q2-full-of-juice/brokers/#django-orm), the only broker: the queue is a table in your PostgreSQL database, with nothing else to install or run.
 
 ## Installation
 

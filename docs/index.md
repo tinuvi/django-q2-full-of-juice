@@ -23,7 +23,7 @@ Django Q2 is a native Django task queue, scheduler and worker application using 
 
 Django Q2 is tested with Python 3.12 and 3.13, and works with Django 5.0.x and 6.0.x.
 
-The library is available in English only.
+PostgreSQL is the only supported database, and the library is available in English only.
 
 ## Capabilities
 

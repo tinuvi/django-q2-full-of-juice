@@ -1,4 +1,3 @@
-import os
 import unittest
 from datetime import datetime, timedelta
 from multiprocessing import Event, Value
@@ -22,7 +21,7 @@ from django_q.tasks import Schedule, fetch
 from django_q.tasks import schedule as create_schedule
 from django_q.utils import add_months, localtime
 from django_q.worker import worker
-from tests.settings import BASE_DIR
+from tests.settings import POSTGRES
 from tests.testing_utilities.multiple_database_routers import (
     TestingMultipleAppsDatabaseRouter,
     TestingReplicaDatabaseRouter,
@@ -32,28 +31,16 @@ REPLICA_DATABASE_ROUTERS = [
     f"{TestingReplicaDatabaseRouter.__module__}.{TestingReplicaDatabaseRouter.__name__}"
 ]
 REPLICA_DATABASES = {
-    "writable": {
-        "ENGINE": "django.db.backends.sqlite3",
-        "NAME": os.path.join(BASE_DIR, "db.sqlite3"),
-    },
-    "replica": {
-        "ENGINE": "django.db.backends.sqlite3",
-        "NAME": os.path.join(BASE_DIR, "db.sqlite3"),
-    },
+    "writable": {**POSTGRES, "NAME": "django_q"},
+    "replica": {**POSTGRES, "NAME": "django_q"},
 }
 
 MULTIPLE_APPS_DATABASE_ROUTERS = [
     f"{TestingMultipleAppsDatabaseRouter.__module__}.{TestingMultipleAppsDatabaseRouter.__name__}"  # noqa: E501
 ]
 MULTIPLE_APPS_DATABASES = {
-    "default": {
-        "ENGINE": "django.db.backends.sqlite3",
-        "NAME": os.path.join(BASE_DIR, "db.sqlite3"),
-    },
-    "admin": {
-        "ENGINE": "django.db.backends.sqlite3",
-        "NAME": os.path.join(BASE_DIR, "db.sqlite3"),
-    },
+    "default": {**POSTGRES, "NAME": "django_q"},
+    "admin": {**POSTGRES, "NAME": "django_q"},
 }
 
 
