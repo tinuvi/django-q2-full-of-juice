@@ -430,7 +430,7 @@ def result_group_cached(group_id, failures=False, wait=0, count=None, broker=Non
     if count:
         while True:
             if (
-                count_group_cached(group_id) == count
+                count_group_cached(group_id, broker=broker) == count
                 or wait
                 and (time() - start) * 1000 >= wait > 0
             ):
@@ -543,7 +543,7 @@ def fetch_group_cached(group_id, failures=True, wait=0, count=None, broker=None)
     if count:
         while True:
             if (
-                count_group_cached(group_id) == count
+                count_group_cached(group_id, broker=broker) == count
                 or wait
                 and (time() - start) * 1000 >= wait >= 0
             ):

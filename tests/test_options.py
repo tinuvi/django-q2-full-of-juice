@@ -1,5 +1,6 @@
 from datetime import timedelta
 from multiprocessing import Event, Value
+from time import monotonic
 from unittest.mock import patch
 
 from django.test import TransactionTestCase
@@ -21,7 +22,9 @@ from django_q.tasks import (
     async_chain,
     async_iter,
     async_task,
+    fetch_group_cached,
     result,
+    result_group_cached,
     schedule,
 )
 from django_q.worker import worker
@@ -134,6 +137,24 @@ class ChainOfUnsavedTasksTests(TransactionTestCase):
                     run_the_queue()
 
                 self.assertEqual(sorted(calls), ["first", "first", "second"])
+
+
+class CachedGroupOfAnotherClusterTests(TransactionTestCase):
+    def test_the_count_looks_at_the_same_cluster(self):
+        broker = get_broker("long")
+        broker.cache.clear()
+        for number in (1.5, 2.5):
+            async_task("math.floor", number, group="g", cluster="long", cached=60)
+            run_the_queue("long")
+
+        for read in (result_group_cached, fetch_group_cached):
+            with self.subTest(read.__name__):
+                start = monotonic()
+
+                found = read("g", count=2, wait=6000, broker=broker)
+
+                self.assertEqual(len(found), 2)
+                self.assertLess(monotonic() - start, 3)
 
 
 class ClusterOfAChainTests(TransactionTestCase):

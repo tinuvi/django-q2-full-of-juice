@@ -12,6 +12,7 @@ and this project adheres to [Semantic Versioning](https://semver.org/spec/v2.0.0
 - `cluster` works in the links of a chain, in `async_iter` and in `Iter`, which ignored it and used the default cluster. If you already pass it, that cluster has to be running, and [its cached results are read with its broker](https://tinuvi.github.io/django-q2-full-of-juice/cluster/#multiple-queues).
 - `async_iter` takes a queryset. The tasks ran, but the result could not be saved.
 - A task can return a queryset, which is saved as a list. The result was lost, or was only the value when there was a single row with a single column. The query is now part of the task: it counts for the `timeout`, and an error in it is a failure of the task. With `cached` the result is still a queryset.
+- `result_group_cached` and `fetch_group_cached` count the results with the `broker` they are given. With `count` they looked at the default cluster, and waited for the whole `wait`, or with no end without one.
 - The `hook` of a task with `cached`, or with the setting of the same name, is called. It never was.
 - A process that starts a cluster from its own code, with `call_command("qcluster", run_once=True)` or `Cluster().start()`, keeps working with the database. The cluster closed the connection it inherited, which was the one of that process, and the next query failed with `server closed the connection unexpectedly`.
 
