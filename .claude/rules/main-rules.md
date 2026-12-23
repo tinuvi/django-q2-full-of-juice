@@ -13,7 +13,7 @@ Imperative guidance for working on the project. Follow these end-to-end on every
 - Write a test for every implementation change. No exception for "trivial" fixes.
 - Use parameterized logging only: `_logger.info("Message %s", value)`. Do **not** pre-format log strings with f-strings, `%`, or `.format()`.
 - When you see `getLogger(__name__)`, change it to `getLogger("django_q")`.
-- Let `pyrefly` infer the types, and annotate only what it can't. Keep it at zero errors: `mutmut` counts every mutant of a function that already has one as caught.
+- Let `pyrefly` infer the types, and annotate only what it can't. Keep it at zero errors: `mutmut` stops when a function it mutates already has one.
 
 ## Updating poetry settings
 

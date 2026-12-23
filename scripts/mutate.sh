@@ -32,6 +32,7 @@ fi
 if [ ${#patterns[@]} -eq 0 ]; then
     for file in "${files[@]}"; do
         module=${file%.py}
+        module=${module%/__init__}
         patterns+=("${module//\//.}.*")
     done
 fi

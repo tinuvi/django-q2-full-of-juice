@@ -4,7 +4,7 @@ from django.urls import reverse
 from django.utils import timezone
 
 from django_q.humanhash import uuid
-from django_q.models import Failure, OrmQ, Task
+from django_q.models import Failure, OrmQ, Schedule, Task
 from django_q.signing import SignedPackage
 from django_q.tasks import schedule
 
@@ -96,3 +96,48 @@ class AdminTests(TestCase):
         response = self.client.post(url, data)
         self.assertEqual(response.status_code, 302)
         self.assertGreater(OrmQ.objects.count(), initial_queue_count)
+
+    def test_the_list_of_schedules_shows_the_last_run(self):
+        for success, icon, page in (
+            (True, "icon-yes", "success"),
+            (False, "icon-no", "failure"),
+        ):
+            with self.subTest(success=success):
+                Schedule.objects.all().delete()
+                name, task_id = uuid()
+                moment = timezone.now()
+                Task.objects.create(
+                    id=task_id,
+                    name=name,
+                    func="math.floor",
+                    started=moment,
+                    stopped=moment,
+                    success=success,
+                )
+                Schedule.objects.create(func="math.floor", task=task_id)
+
+                response = self.client.get(
+                    reverse("admin:django_q_schedule_changelist")
+                )
+
+                self.assertContains(response, icon)
+                url = reverse(f"admin:django_q_{page}_change", args=(task_id,))
+                self.assertContains(
+                    response, f'<a href="{url}">[{name}]</a>', html=True
+                )
+                for column in ("column-get_success", "column-get_last_run"):
+                    self.assertContains(response, column)
+                self.assertContains(response, "Last_run")
+
+    def test_the_action_to_resubmit_has_a_label(self):
+        Task.objects.create(
+            id=uuid()[1],
+            name="a",
+            func="math.floor",
+            started=timezone.now(),
+            stopped=timezone.now(),
+        )
+
+        response = self.client.get(reverse("admin:django_q_success_changelist"))
+
+        self.assertContains(response, "Resubmit selected tasks to queue")
