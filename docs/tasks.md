@@ -293,7 +293,7 @@ Database model describing an executed task.
 | `hook` | The function to call after execution. |
 | `args` | Positional arguments for the function. |
 | `kwargs` | Keyword arguments for the function. |
-| `result` | The result object. Contains the error if any occurred. |
+| `result` | The result object. Contains the error if any occurred. A queryset is saved as a list. |
 | `started` | The moment the task was created by an async command. |
 | `stopped` | The moment a worker finished this task. |
 | `success` | Was the task executed without problems? |

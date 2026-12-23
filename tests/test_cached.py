@@ -7,7 +7,7 @@ from django.test import TransactionTestCase, override_settings
 
 from django_q.brokers import get_broker
 from django_q.conf import Conf
-from django_q.models import Schedule, Task
+from django_q.models import OrmQ, Schedule, Task
 from django_q.monitor import monitor
 from django_q.pusher import pusher
 from django_q.queues import Queue
@@ -34,6 +34,17 @@ CALLS = []
 
 def _sleeping_func(_):
     time.sleep(1)
+
+
+def run_the_queue():
+    """The next task in the queue goes through a worker and the monitor."""
+    task_queue, result_queue, stop = Queue(), Queue(), Event()
+    stop.set()
+    pusher(task_queue, stop)
+    task_queue.put("STOP")
+    worker(task_queue, result_queue, Value("f", -1))
+    result_queue.put("STOP")
+    monitor(result_queue)
 
 
 def _hook(task):
@@ -265,21 +276,87 @@ class CachedTests(TransactionTestCase):
             self.assertEqual(a.result(), 1)
 
 
+class QuerysetAsAResultTests(TransactionTestCase):
+    def setUp(self):
+        get_broker().cache.clear()
+
+    def test_it_is_saved_as_a_list(self):
+        self.assertEqual(self.returned_by("tests.tasks.schedules"), [])
+        for number in (1, 2):
+            Schedule.objects.create(func="math.floor", repeats=number)
+        found = list(Schedule.objects.order_by("-repeats"))
+
+        self.assertEqual(self.returned_by("tests.tasks.schedules"), found)
+        self.assertEqual(self.returned_by("tests.tasks.schedules", "repeats"), [2, 1])
+        self.assertEqual(
+            self.returned_by("tests.tasks.schedules", "repeats", "func"),
+            [(2, "math.floor"), (1, "math.floor")],
+        )
+
+    def returned_by(self, func, *args):
+        task = fetch(async_task(func, *args, sync=True))
+        self.assertTrue(task.success)
+        self.assertIs(type(task.result), list)
+        return task.result
+
+    def test_its_query_is_part_of_the_task(self):
+        # it used to run when the result was handed over: nobody saw the failure
+        for func, options, error in (
+            ("tests.tasks.a_queryset_that_fails", {}, "no_such_column"),
+            ("tests.tasks.a_slow_queryset", {"timeout": 1}, "maximum timeout value"),
+        ):
+            with self.subTest(func):
+                task_id = async_task(func, **options)
+
+                run_the_queue()
+
+                task = fetch(task_id)
+                self.assertFalse(task.success)
+                self.assertIn(error, task.result)
+                OrmQ.objects.all().delete()
+
+    def test_the_one_of_a_cached_task_is_still_a_queryset(self):
+        Schedule.objects.create(func="math.floor", repeats=3)
+        task_id = async_task("tests.tasks.schedules", cached=30, sync=True)
+
+        self.assertEqual(result(task_id, cached=True).get().repeats, 3)
+
+    def test_in_a_later_attempt(self):
+        Schedule.objects.create(func="math.floor", repeats=3)
+        func = "tests.tasks.fails_the_first_time_and_then_returns_a_queryset"
+        with patch.object(Conf, "RETRY", 0):
+            task_id = async_task(func)
+            for success in (False, True):
+                run_the_queue()
+                self.assertEqual(fetch(task_id).success, success)
+
+        self.assertEqual(result(task_id), [3])
+
+    def test_a_cached_task_that_is_saved_later(self):
+        Schedule.objects.create(func="math.floor", repeats=3)
+        task_id = async_task("tests.tasks.schedules", "repeats", cached=30, sync=True)
+
+        fetch(task_id, cached=True).save()
+
+        self.assertEqual(result(task_id), [3])
+
+    def test_what_was_not_read_is_not_read_to_save(self):
+        task_id = async_task("math.floor", 1.5, sync=True)
+        task = Task.objects.only("name", "hook").get(id=task_id)
+        task.name = "renamed"
+
+        with self.assertNumQueries(1):
+            task.save()
+
+        self.assertEqual((fetch(task_id).name, result(task_id)), ("renamed", 1))
+
+
 class HookOfACachedTaskTests(TransactionTestCase):
     HOOK = "tests.test_cached._hook"
 
     def setUp(self):
         get_broker().cache.clear()
         HOOKED.clear()
-
-    def run_the_queue(self):
-        task_queue, result_queue, stop = Queue(), Queue(), Event()
-        stop.set()
-        pusher(task_queue, stop)
-        task_queue.put("STOP")
-        worker(task_queue, result_queue, Value("f", -1))
-        result_queue.put("STOP")
-        monitor(result_queue)
 
     def test_the_hook_gets_the_task(self):
         for hook in (self.HOOK, _hook):
@@ -289,7 +366,7 @@ class HookOfACachedTaskTests(TransactionTestCase):
                     _sleeping_func, 0, cached=30, group="a", task_name="b", hook=hook
                 )
 
-                self.run_the_queue()
+                run_the_queue()
 
                 ((task, saved),) = HOOKED
                 self.assertEqual((task.id, task.name), (task_id, "b"))
@@ -306,7 +383,7 @@ class HookOfACachedTaskTests(TransactionTestCase):
     def test_the_hook_of_a_task_that_failed(self):
         async_task("tests.tasks.raise_exception", cached=True, hook=self.HOOK)
 
-        self.run_the_queue()
+        run_the_queue()
 
         ((task, _),) = HOOKED
         self.assertFalse(task.success)
@@ -341,6 +418,6 @@ class HookOfACachedTaskTests(TransactionTestCase):
                         "math.floor", 1.5, cached=True, sync=sync, hook=_recording_hook
                     )
                     if not sync:
-                        self.run_the_queue()
+                        run_the_queue()
 
                 self.assertEqual(CALLS, ["closed"] * closed + ["hook"])

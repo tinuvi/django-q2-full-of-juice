@@ -6,7 +6,6 @@ from time import sleep, time
 # django
 from django.conf import settings
 from django.db import IntegrityError, router, transaction
-from django.db.models import QuerySet
 from django.db.models import Value as SQLValue
 from django.utils import timezone
 
@@ -666,9 +665,6 @@ def async_iter(func, args_iter, **kwargs):
     enqueues a function with iterable arguments
     """
     refuse_unknown_options(kwargs.get("q_options"))
-    if isinstance(args_iter, QuerySet):
-        # saved with the result, Django would take it for a subquery
-        args_iter = list(args_iter)
     iter_count = len(args_iter)
     iter_group = uuid()[1]
     # as in async_task, an option is a keyword or a key of q_options, which wins.

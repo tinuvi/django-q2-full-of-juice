@@ -4,7 +4,7 @@ from keyword import iskeyword
 # Django
 from django.core.exceptions import ValidationError
 from django.db import models
-from django.db.models import Q
+from django.db.models import Q, QuerySet
 from django.urls import reverse
 from django.utils import timezone
 from django.utils.functional import cached_property
@@ -103,6 +103,14 @@ class Task(models.Model):
         verbose_name=_("Attempt count"),
         help_text=_("How many times execution was attempted."),
     )
+
+    def save(self, *args, **kwargs):
+        # Django takes a queryset for a subquery. A deferred field is left alone.
+        for field in ("args", "result"):
+            value = self.__dict__.get(field)
+            if isinstance(value, QuerySet):
+                setattr(self, field, list(value))
+        super().save(*args, **kwargs)
 
     @staticmethod
     def get_result(task_id):

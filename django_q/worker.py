@@ -8,6 +8,7 @@ from multiprocessing.queues import Queue
 
 from django import core
 from django.apps.registry import apps
+from django.db.models import QuerySet
 from django.utils import timezone
 from django.utils.translation import gettext_lazy as _
 
@@ -116,6 +117,10 @@ def worker(
                 raise ValueError(f"Function {task['func']} is not defined")
             with TimeoutHandler(timer_value), running(task) as run:
                 res = f(*task["args"], **task["kwargs"])
+                if isinstance(res, QuerySet):
+                    # its query runs now. When the result is handed over, there is no
+                    # timeout and a failure is lost.
+                    len(res)
             result = (res, True)
             if run.end_schedule:
                 # whatever happens there, this task has done its work
