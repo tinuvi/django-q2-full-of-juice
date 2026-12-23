@@ -15,6 +15,7 @@ export interface EnqueueBody {
   timeout?: number;
   save?: boolean;
   ack_failure?: boolean;
+  cached?: boolean | number;
 }
 
 export interface EnqueueResponse {

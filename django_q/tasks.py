@@ -22,6 +22,7 @@ from django_q.options import (
     SCHEDULE_OPTIONS,
     Origin,
     link_options,
+    named_cluster,
     refuse_unknown_options,
 )
 from django_q.processes import get_context
@@ -429,7 +430,7 @@ def result_group_cached(group_id, failures=False, wait=0, count=None, broker=Non
     if count:
         while True:
             if (
-                count_group_cached(group_id) == count
+                count_group_cached(group_id, broker=broker) == count
                 or wait
                 and (time() - start) * 1000 >= wait > 0
             ):
@@ -542,7 +543,7 @@ def fetch_group_cached(group_id, failures=True, wait=0, count=None, broker=None)
     if count:
         while True:
             if (
-                count_group_cached(group_id) == count
+                count_group_cached(group_id, broker=broker) == count
                 or wait
                 and (time() - start) * 1000 >= wait >= 0
             ):
@@ -676,14 +677,17 @@ def async_iter(func, args_iter, **kwargs):
         given.pop("hook", None)
     # in both places: a broker is never an argument of the function
     spare_broker = kwargs.pop("broker", None)
-    options["broker"] = options.get("broker") or spare_broker or get_broker()
+    options["broker"] = options.get("broker") or spare_broker
+    if not options["broker"]:
+        options["broker"] = get_broker(options.get("cluster"))
     options["group"] = iter_group
     options["iter_count"] = iter_count
     if options.get("cached", None):
         options["iter_cached"] = options["cached"]
     options["cached"] = True
-    # save the original arguments
-    broker = options["broker"]
+    # save the original arguments, where the monitor is going to look for them. In sync
+    # mode it is always the one of the default cluster.
+    broker = get_broker() if options.get("sync", Conf.SYNC) else options["broker"]
     broker.cache.set(
         f"{broker.list_key}:{iter_group}:args",
         SignedPackage.dumps(args_iter),
@@ -719,7 +723,10 @@ def async_chain(chain, group=None, cached=Conf.CACHED, sync=Conf.SYNC, broker=No
     kwargs["group"] = group
     kwargs["cached"] = cached
     kwargs["sync"] = sync
-    kwargs["broker"] = broker or get_broker()
+    # A link that names its cluster goes there. Any other goes where the chain is: to the
+    # broker of the caller and, later on, to the one of the cluster that ran the last link.
+    cluster = named_cluster(kwargs)
+    kwargs["broker"] = get_broker(cluster) if cluster else broker or get_broker()
     async_task(task[0], *args, **kwargs)
     return group
 
@@ -742,7 +749,7 @@ class Iter:
         self.args = args or []
         self.kwargs = kwargs or {}
         self.id = ""
-        self.broker = broker or get_broker()
+        self.broker = broker or get_broker(named_cluster(self.kwargs))
         self.cached = cached
         self.sync = sync
         self.started = False

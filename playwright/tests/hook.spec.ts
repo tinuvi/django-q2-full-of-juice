@@ -1,6 +1,6 @@
 import { expect, test } from '@playwright/test';
 
-import { enqueue, getHookAudit, waitForTask, waitUntil } from '../helpers/api';
+import { enqueue, getHookAudit, getTask, waitForTask, waitUntil } from '../helpers/api';
 
 test.describe('result hook callback', () => {
   test('hook fires with the saved Task and sees the final result', async ({ request }) => {
@@ -27,5 +27,25 @@ test.describe('result hook callback', () => {
     expect(audit.func).toBe('tasks_app.tasks.add');
     expect(audit.success).toBe(true);
     expect(audit.result).toBe(42);
+  });
+
+  test('hook fires for a cached task, which is not saved', async ({ request }) => {
+    const enqueued = await enqueue(request, {
+      task: 'add',
+      args: [20, 23],
+      hook: 'record_hook',
+      cached: 60,
+    });
+
+    const audit = await waitUntil(
+      () => getHookAudit(request, enqueued.task_id),
+      state => state.found === true,
+      { description: `hook audit for ${enqueued.task_id}`, timeoutMs: 30_000 },
+    );
+
+    expect(audit.func).toBe('tasks_app.tasks.add');
+    expect(audit.success).toBe(true);
+    expect(audit.result).toBe(43);
+    expect((await getTask(request, enqueued.task_id)).found).toBe(false);
   });
 });

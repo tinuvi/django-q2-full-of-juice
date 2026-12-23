@@ -82,6 +82,17 @@ def close_stale_connections():
             connection.close_if_unusable_or_obsolete()
 
 
+def close_idle_connections():
+    """
+    Close the connections, except the ones in a transaction. A process does it before it
+    forks: the new one closes what it inherits, and for the server that is the same
+    connection.
+    """
+    for connection in db.connections.all(initialized_only=True):
+        if connection.autocommit == connection.settings_dict["AUTOCOMMIT"]:
+            connection.close()
+
+
 def close_old_django_connections():
     """
     Close django connections unless running with sync=True.

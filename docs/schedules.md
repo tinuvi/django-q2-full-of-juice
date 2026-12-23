@@ -359,10 +359,9 @@ A database model for task schedules.
 | <a id="schedule-yearly"></a>`YEARLY` | `'Y'` only runs once a year. The same caution as with months apply; If you set this to february 29th, it will run on february 28th in the following years. |
 | <a id="schedule-cron"></a>`CRON` | `'C'` uses the optional `croniter` package to determine a schedule based on a cron expression. |
 
-!!! note
-    Months are tricky. If you schedule something on the 31st of the month and the next month has only 30 days or less, the task will run on the last day of the next month.
-    It will however continue to run on that day, e.g. the 28th, in subsequent months.
+<a id="last_day_of_the_month"></a>
 
 !!! note
     Months are tricky. If you schedule something on the 31st of the month and the next month has only 30 days or less, the task will run on the last day of the next month.
     It will however continue to run on that day, e.g. the 28th, in subsequent months.
+    To always run on the last day, use a cron expression such as `0 22 L * *`.

@@ -6,6 +6,18 @@ and this project adheres to [Semantic Versioning](https://semver.org/spec/v2.0.0
 
 ## [Unreleased]
 
+### Fixed
+- Monthly, bimonthly, quarterly and yearly schedules keep their day in the [`time_zone`](https://tinuvi.github.io/django-q2-full-of-juice/configure/#time_zone) of the project. The months were counted in UTC, so a run on January 28 at 22:00 in São Paulo was followed by one on February 27. A yearly one also keeps its hour when the clock changes, [unless the clock skips it](https://tinuvi.github.io/django-q2-full-of-juice/configure/#time_zone).
+  - A schedule that has already moved stays on its new day until you change its `next_run`.
+  - One that runs late on the last day of the month could stay there by accident, because in UTC that was the 1st. It now moves to the 28th after February, [as documented](https://tinuvi.github.io/django-q2-full-of-juice/schedules/#last_day_of_the_month). To always run on the last day, use a cron expression such as `0 22 L * *`.
+- `timeout=None` in a task no longer kills the worker. It leaves the `timeout` of the cluster, as when there is none in the task. `-1` is no timeout.
+- `cluster` works in the links of a chain, in `async_iter` and in `Iter`, which ignored it and used the default cluster. If you already pass it, that cluster has to be running, and [its cached results are read with its broker](https://tinuvi.github.io/django-q2-full-of-juice/cluster/#multiple-queues).
+- `async_iter` takes a queryset. The tasks ran, but the result could not be saved.
+- A task can return a queryset, which is saved as a list. The result was lost, or was only the value when there was a single row with a single column. The query is now part of the task: it counts for the `timeout`, and an error in it is a failure of the task. With `cached` the result is still a queryset.
+- `result_group_cached` and `fetch_group_cached` count the results with the `broker` they are given. With `count` they looked at the default cluster, and waited for the whole `wait`, or with no end without one.
+- The `hook` of a task with `cached`, or with the setting of the same name, is called when the result gets to the cache. It was only called if somebody saved that task to the database later. A task that fails calls it again on each retry.
+- A process that starts a cluster from its own code, with `call_command("qcluster", run_once=True)` or `Cluster().start()`, keeps working with the database when the start method is `fork`. The cluster closed the connection it inherited, which was the one of that process, and the next query failed with `server closed the connection unexpectedly`. That process now gets a new connection.
+
 ### Removed
 - **Breaking:** the support for databases other than PostgreSQL, the only one the library is tested on. The scheduler relies on its row locks, which SQLite ignores. The code that made an exception for the others is gone, so with them [`end_schedule`](https://tinuvi.github.io/django-q2-full-of-juice/schedules/#end_schedule), for example, no longer works.
 - The translation catalogs. The library is available in English only. No version of `django-q2-full-of-juice` on PyPI had them compiled, so nothing changes unless your project compiled them itself, for example with `compilemessages` in a folder that has the virtual environment inside. Such a project now sees English in the admin and in the logs.

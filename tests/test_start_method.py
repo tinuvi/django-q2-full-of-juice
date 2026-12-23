@@ -61,6 +61,21 @@ os.register_at_fork(before=stop)
 call_command("qcluster")
 """
 
+# A process with something in its database session, such as a lock, starts a cluster
+START_WITH_A_SESSION = """
+import django
+django.setup()
+from django.core.management import call_command
+from django.db import connection
+
+with connection.cursor() as cursor:
+    cursor.execute("SET application_name TO 'mine'")
+    call_command("qcluster", run_once=True)
+with connection.cursor() as cursor:
+    cursor.execute("SHOW application_name")
+    print("session", cursor.fetchone()[0] == "mine")
+"""
+
 # Everything a process that never starts a cluster does with the library
 USE_LIBRARY = """
 import django
@@ -143,6 +158,17 @@ class RealStartMethodTests(StandaloneTestCase):
                 # with the other methods
                 forks = [line for line in lines if line[0] == "fork"]
                 self.assertEqual(len(forks), 4 if method == "fork" else 0)
+
+    def test_only_a_fork_takes_the_database_session_of_who_starts_it(self):
+        # with a fork the session can't be shared, and a new one takes its place
+        for method, kept in (("fork", False), ("spawn", True), ("forkserver", True)):
+            with self.subTest(method):
+                process = self.run_python(
+                    "-c", START_WITH_A_SESSION, start_method=method
+                )
+
+                self.assertEqual(process.returncode, 0, process.stderr)
+                self.assertIn(f"session {kept}", process.stdout)
 
     def test_the_heap_is_frozen_before_every_fork(self):
         (__, frozen), lines = self.run_cluster(start_method="fork", gc_freeze=True)

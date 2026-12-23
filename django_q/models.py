@@ -4,7 +4,7 @@ from keyword import iskeyword
 # Django
 from django.core.exceptions import ValidationError
 from django.db import models
-from django.db.models import Q
+from django.db.models import Q, QuerySet
 from django.urls import reverse
 from django.utils import timezone
 from django.utils.functional import cached_property
@@ -103,6 +103,14 @@ class Task(models.Model):
         verbose_name=_("Attempt count"),
         help_text=_("How many times execution was attempted."),
     )
+
+    def save(self, *args, **kwargs):
+        # Django takes a queryset for a subquery. A deferred field is left alone.
+        for field in ("args", "result"):
+            value = self.__dict__.get(field)
+            if isinstance(value, QuerySet):
+                setattr(self, field, list(value))
+        super().save(*args, **kwargs)
 
     @staticmethod
     def get_result(task_id):
@@ -357,42 +365,43 @@ class Schedule(models.Model):
                 )
             return conf.croniter(self.cron, localtime()).get_next(datetime)
 
+        # the clock can change in between without making a difference to these two
         if self.schedule_type == self.MINUTES:
-            add = timedelta(minutes=(self.minutes or 1))
-        elif self.schedule_type == self.HOURLY:
-            add = timedelta(hours=1)
-        elif self.schedule_type == self.DAILY:
+            return next_run + timedelta(minutes=(self.minutes or 1))
+        if self.schedule_type == self.HOURLY:
+            return next_run + timedelta(hours=1)
+
+        # months and years are counted on the local date, which can be another one in UTC
+        local_run = localtime(next_run)
+
+        if self.schedule_type == self.DAILY:
             add = timedelta(days=1)
         elif self.schedule_type == self.WEEKLY:
             add = timedelta(weeks=1)
         elif self.schedule_type == self.BIWEEKLY:
             add = timedelta(weeks=2)
         elif self.schedule_type == self.MONTHLY:
-            add = timedelta(days=(add_months(next_run, 1) - next_run).days)
+            add = timedelta(days=(add_months(local_run, 1) - local_run).days)
         elif self.schedule_type == self.BIMONTHLY:
-            add = timedelta(days=(add_months(next_run, 2) - next_run).days)
+            add = timedelta(days=(add_months(local_run, 2) - local_run).days)
         elif self.schedule_type == self.QUARTERLY:
-            add = timedelta(days=(add_months(next_run, 3) - next_run).days)
+            add = timedelta(days=(add_months(local_run, 3) - local_run).days)
         elif self.schedule_type == self.YEARLY:
-            add = timedelta(days=(add_years(next_run, 1) - next_run).days)
+            add = timedelta(days=(add_years(local_run, 1) - local_run).days)
 
         # add normal timedelta, we will correct this later based on timezone
         next_run += add
 
-        # DST differencers don't matter with minutes, hourly or yearly, so skip those
-        if self.schedule_type not in [self.MINUTES, self.HOURLY, self.YEARLY]:
-            # Get localtimes and then remove the tzinfo, so we can get the actual difference
-            current_next_run = localtime(next_run - add).replace(tzinfo=None)
-            new_next_run = localtime(next_run).replace(tzinfo=None)
+        # Get localtimes and then remove the tzinfo, so we can get the actual difference
+        current_next_run = localtime(next_run - add).replace(tzinfo=None)
+        new_next_run = localtime(next_run).replace(tzinfo=None)
 
-            # get the difference between them, this should be (-)1 or (-)0.5 hour
-            # based on DST active or not
-            extra_diff = (new_next_run - current_next_run) - add
+        # get the difference between them, this should be (-)1 or (-)0.5 hour
+        # based on DST active or not
+        extra_diff = (new_next_run - current_next_run) - add
 
-            # subtract difference
-            next_run -= extra_diff
-
-        return next_run
+        # subtract difference
+        return next_run - extra_diff
 
     def success(self):
         if self.task and Task.objects.filter(id=self.task):

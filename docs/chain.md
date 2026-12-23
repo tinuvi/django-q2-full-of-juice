@@ -53,7 +53,7 @@ Async a chain of tasks. See also the [`Chain`](#chain) class.
 
 | Parameter | Type | Description |
 |---|---|---|
-| `chain` | list | a list of tasks in the format [(func,(args),{kwargs}), (func,(args),{kwargs})] |
+| `chain` | list | a list of tasks in the format [(func,(args),{kwargs}), (func,(args),{kwargs})]. A link can name its own [`cluster`](cluster.md#multiple-queues). |
 | `group` | str | an optional group name. |
 | `cached` | bool | run this against the cache backend |
 | `sync` | bool | execute this inline instead of asynchronous |

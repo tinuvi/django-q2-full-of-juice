@@ -7,6 +7,7 @@ from multiprocessing.util import Finalize
 from time import sleep
 
 from django.core.cache import cache
+from django.db.models import QuerySet
 
 
 class TaskError(Exception):
@@ -52,6 +53,38 @@ def get_user_id(user):
 
 def hello():
     return "hello"
+
+
+def schedules(*fields):
+    """A queryset of the schedules, or of the values of these fields."""
+    from django_q.models import Schedule
+
+    found = Schedule.objects.order_by("-repeats")
+    return found.values_list(*fields, flat=len(fields) == 1) if fields else found
+
+
+def a_queryset_that_fails():
+    return schedules().extra(where=["no_such_column = 1"])
+
+
+class SlowQuerySet(QuerySet):
+    def _fetch_all(self):
+        sleep(5)
+        super()._fetch_all()
+
+
+def a_slow_queryset():
+    from django_q.models import Schedule
+
+    return SlowQuerySet(Schedule)
+
+
+def fails_the_first_time_and_then_returns_a_queryset():
+    from django_q.models import Task
+
+    if not Task.objects.exists():
+        raise TaskError("not yet")
+    return schedules("repeats")
 
 
 def return_falsy_value():

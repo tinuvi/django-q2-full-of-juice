@@ -51,6 +51,8 @@ Pass `--run-once` to have the cluster process the currently queued tasks and the
 python manage.py qcluster --run-once
 ```
 
+In a test, use a `TransactionTestCase`. The cluster is another process, which does not see what a `TestCase` keeps in its transaction. With the `fork` start method, that transaction is lost too.
+
 ## Multiple Clusters
 
 You can have multiple clusters on multiple machines, working on the same queue as long as:
@@ -82,6 +84,19 @@ and any other options which are valid in [configure](configure.md). See [alt-clu
 
     * if `cluster` is not set (the default), async_task() and schedule() will be handled by the default cluster;
     * if `cluster` is set, only clusters with matching cluster name will run the task or do the schedule.
+
+    `async_iter()` and each link of a [chain](chain.md) take it too. A link without it goes to the cluster that ran the link before.
+
+!!! warning "Cached results of another cluster"
+    With [`cached`](tasks.md#cached-operations), `result()` and the other functions only find what the default cluster ran, and the `result()` of a [`Chain`](chain.md#chain) without a `wait` never returns. Give the broker of the other cluster to the functions that end in `_cached`:
+
+    ```python
+    from django_q.brokers import get_broker
+    from django_q.tasks import async_task, result_cached
+
+    task_id = async_task('math.floor', 1.5, cluster='long', cached=60)
+    result_cached(task_id, wait=500, broker=get_broker('long'))
+    ```
 
 ## Using a Procfile
 

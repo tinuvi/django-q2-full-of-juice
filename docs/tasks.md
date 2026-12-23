@@ -38,7 +38,7 @@ def print_result(task):
 | `hook` | The function to call after the task has been executed. This function gets passed the complete [Task](#task) object as its argument. |
 | `group` | A group label. Check [Groups](group.md) for group functions. |
 | `save` | Overrides the result backend's save setting for this task. |
-| `timeout` | Overrides the cluster's timeout setting for this task. See [retry](configure.md#retry) for details on how to set timeout values. |
+| `timeout` | Overrides the cluster's timeout setting for this task. `None` leaves the one of the cluster, and `-1` is no timeout. See [retry](configure.md#retry) for details on how to set timeout values. |
 | `ack_failure` | Overrides the cluster's [ack_failures](configure.md#ack_failures) setting for this task. |
 | `sync` | Simulates a task execution synchronously. Useful for testing. Can also be forced globally via the [sync](configure.md#sync) configuration option. |
 | `cached` | Redirects the result to the cache backend instead of the database if set to `True` or to an integer indicating the cache timeout in seconds, e.g. `cached=60`. Especially useful with large and group operations. |
@@ -127,6 +127,10 @@ task.save()
 ```
 
 As you can see you can easily turn a cached result into a permanent database result by calling `save()` on it.
+
+A `hook` is called every time a result gets to the cache. A task that fails calls it again on each retry, and [`max_attempts`](configure.md#max_attempts) does not limit the retries of a cached task.
+
+The task the hook gets is not in the database, and saving it calls the hook again. To save it there, set `task.hook = None` before `task.save()`.
 
 This also works for group actions:
 
@@ -291,7 +295,7 @@ Database model describing an executed task.
 | `hook` | The function to call after execution. |
 | `args` | Positional arguments for the function. |
 | `kwargs` | Keyword arguments for the function. |
-| `result` | The result object. Contains the error if any occurred. |
+| `result` | The result object. Contains the error if any occurred. A queryset is saved as a list. |
 | `started` | The moment the task was created by an async command. |
 | `stopped` | The moment a worker finished this task. |
 | `success` | Was the task executed without problems? |

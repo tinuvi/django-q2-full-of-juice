@@ -359,6 +359,24 @@ class EnqueueTests(_BrokerFixtureMixin, TransactionTestCase):
 
 
 class TimeoutTests(_BrokerFixtureMixin, TransactionTestCase):
+    def test_a_task_without_a_timeout_has_the_one_of_the_cluster(self):
+        for cluster_timeout, success in ((1, False), (None, True)):
+            for options in ({}, {"timeout": None}):
+                with self.subTest(cluster_timeout=cluster_timeout, options=options):
+                    self.broker.purge_queue()
+                    async_task("time.sleep", 1.5, broker=self.broker, **options)
+                    task_queue, result_queue, stop = Queue(), Queue(), Event()
+                    stop.set()
+                    pusher(task_queue, stop, broker=self.broker)
+                    task_queue.put("STOP")
+
+                    worker(task_queue, result_queue, Value("d", -1), cluster_timeout)
+
+                    task = result_queue.get(timeout=5)
+                    self.assertEqual(task["success"], success)
+                    if not success:
+                        self.assertIn("timeout value (1 seconds)", task["result"])
+
     def test_timeout(self):
         cases = (
             (1, {}),
@@ -396,6 +414,7 @@ class TimeoutTests(_BrokerFixtureMixin, TransactionTestCase):
             (10, {"timeout": 5}),
             (1, {"timeout": 5}),
             (None, {"timeout": 5}),
+            (1, {"timeout": -1}),
         )
         for cluster_config_timeout, async_task_kwargs in cases:
             with self.subTest(

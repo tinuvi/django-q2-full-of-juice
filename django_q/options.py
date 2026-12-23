@@ -88,6 +88,14 @@ def link_options(link):
     return (kwargs or {}).get("q_options")
 
 
+def named_cluster(kwargs):
+    """The `cluster` in the keywords given to `async_task`. `q_options` wins there too."""
+    q_options = kwargs.get("q_options")
+    if isinstance(q_options, Mapping) and "cluster" in q_options:
+        return q_options["cluster"]
+    return kwargs.get("cluster")
+
+
 def _unknown(q_options, known):
     if q_options and not isinstance(q_options, Mapping):
         # its content is not a list of keys, it can be anything
