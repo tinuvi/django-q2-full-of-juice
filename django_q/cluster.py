@@ -43,6 +43,7 @@ from django_q.pusher import pusher
 from django_q.queues import Queue
 from django_q.scheduler import scheduler
 from django_q.status import Stat, Status
+from django_q.utils import close_idle_connections
 from django_q.worker import worker
 
 # How a worker left the pool
@@ -157,6 +158,7 @@ class Cluster:
             self.stop_event = None
             logger.info(_("Q Cluster %(name)s has stopped.") % {"name": self.name})
             return self.pid
+        close_idle_connections()
         self.sentinel.start()
         if self.stop_requested:
             # during the fork, when the signal handler had no sentinel to stop yet

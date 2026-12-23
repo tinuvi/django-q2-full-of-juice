@@ -12,6 +12,7 @@ and this project adheres to [Semantic Versioning](https://semver.org/spec/v2.0.0
 - `cluster` works in the links of a chain, in `async_iter` and in `Iter`, which ignored it and used the default cluster. If you already pass it, that cluster has to be running, and [its cached results are read with its broker](https://tinuvi.github.io/django-q2-full-of-juice/cluster/#multiple-queues).
 - `async_iter` takes a queryset. The tasks ran, but the result could not be saved.
 - The `hook` of a task with `cached`, or with the setting of the same name, is called. It never was.
+- A process that starts a cluster from its own code, with `call_command("qcluster", run_once=True)` or `Cluster().start()`, keeps working with the database. The cluster closed the connection it inherited, which was the one of that process, and the next query failed with `server closed the connection unexpectedly`.
 
 ### Removed
 - **Breaking:** the support for databases other than PostgreSQL, the only one the library is tested on. The scheduler relies on its row locks, which SQLite ignores. The code that made an exception for the others is gone, so with them [`end_schedule`](https://tinuvi.github.io/django-q2-full-of-juice/schedules/#end_schedule), for example, no longer works.
