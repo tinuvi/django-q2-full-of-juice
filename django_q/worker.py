@@ -98,7 +98,9 @@ def worker(
             f = pydoc.locate(f)
         if not task.get("sync", False):
             close_old_django_connections()
-        timer_value = task.pop("timeout", timeout)
+        timer_value = task.pop("timeout", None)
+        if timer_value is None:
+            timer_value = timeout
         # signal execution
         pre_execute.send(sender="django_q", func=f, task=task)
         # execute the payload
