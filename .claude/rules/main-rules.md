@@ -2,6 +2,12 @@
 
 Imperative guidance for working on the project. Follow these end-to-end on every change.
 
+## Principles
+
+- Support the Django ORM broker only, with PostgreSQL as the database, and English only.
+- Refuse an option that can't be honored. Never ignore it silently.
+- Port a change from upstream `django-q2` only when it solves a problem this project has.
+
 ## Code style
 
 - Write a test for every implementation change. No exception for "trivial" fixes.
