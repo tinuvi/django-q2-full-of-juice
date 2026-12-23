@@ -6,6 +6,9 @@ and this project adheres to [Semantic Versioning](https://semver.org/spec/v2.0.0
 
 ## [Unreleased]
 
+### Fixed
+- Monthly, bimonthly, quarterly and yearly schedules keep their day in the [`time_zone`](https://tinuvi.github.io/django-q2-full-of-juice/configure/#time_zone) of the project. The months were counted in UTC, so a run on January 28 at 22:00 in São Paulo was followed by one on February 27. A schedule that has already moved stays on its new day until you change its `next_run`.
+
 ### Removed
 - **Breaking:** the support for databases other than PostgreSQL, the only one the library is tested on. The scheduler relies on its row locks, which SQLite ignores. The code that made an exception for the others is gone, so with them [`end_schedule`](https://tinuvi.github.io/django-q2-full-of-juice/schedules/#end_schedule), for example, no longer works.
 - The translation catalogs. The library is available in English only. No version of `django-q2-full-of-juice` on PyPI had them compiled, so nothing changes unless your project compiled them itself, for example with `compilemessages` in a folder that has the virtual environment inside. Such a project now sees English in the admin and in the logs.
