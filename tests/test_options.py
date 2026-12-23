@@ -21,6 +21,7 @@ from django_q.tasks import (
     async_chain,
     async_iter,
     async_task,
+    result,
     schedule,
 )
 from django_q.worker import worker
@@ -38,9 +39,9 @@ def fails_the_first_time(name):
         raise RuntimeError("try again")
 
 
-def run_the_queue():
+def run_the_queue(cluster=None):
     """What is in the queue goes through a worker and the monitor, once."""
-    broker = get_broker()
+    broker = get_broker(cluster)
     task_queue, result_queue, stop = Queue(), Queue(), Event()
     stop.set()
     pusher(task_queue, stop, broker=broker)
@@ -133,6 +134,89 @@ class ChainOfUnsavedTasksTests(TransactionTestCase):
                     run_the_queue()
 
                 self.assertEqual(sorted(calls), ["first", "first", "second"])
+
+
+class ClusterOfAChainTests(TransactionTestCase):
+    def assert_runs_on(self, *clusters):
+        for cluster in clusters:
+            self.assertEqual([q.key for q in OrmQ.objects.all()], [cluster])
+            run_the_queue(cluster)
+        self.assertFalse(OrmQ.objects.exists())
+        self.assertEqual(Success.objects.count(), len(clusters))
+
+    def test_each_link_goes_to_the_cluster_it_names(self):
+        async_chain(
+            [
+                ("math.floor", (1.5,), {"cluster": "long"}),
+                ("math.floor", (2.5,), {"q_options": {"cluster": "short"}}),
+                ("math.floor", (3.5,), {"cluster": "long"}),
+            ]
+        )
+
+        self.assert_runs_on("long", "short", "long")
+
+    def test_a_link_without_a_cluster_follows_the_one_before(self):
+        chain = Chain()
+        chain.append("math.floor", 1.5)
+        chain.append("math.floor", 2.5, cluster="long")
+        chain.append("math.floor", 3.5)
+
+        chain.run()
+
+        self.assert_runs_on(Conf.CLUSTER_NAME, "long", "long")
+
+    def test_a_link_wins_over_the_broker_of_the_chain(self):
+        chain = Chain(broker=get_broker("long"))
+        chain.append("math.floor", 1.5)
+        chain.append("math.floor", 2.5, cluster="short")
+
+        chain.run()
+
+        self.assert_runs_on("long", "short")
+
+    def test_q_options_wins_and_leaves_the_same_keyword_to_the_function(self):
+        options = {"cluster": "long"}
+        async_chain([("math.floor", (1.5,), {"q_options": options, "cluster": "mine"})])
+
+        self.assertEqual(OrmQ.objects.get().key, "long")
+        (task,) = queued()
+        self.assertEqual(task["kwargs"], {"cluster": "mine"})
+
+
+class ClusterOfAnIterTests(TransactionTestCase):
+    def test_it_runs_on_the_cluster_it_names(self):
+        ways = {
+            "keyword": lambda args: async_iter("math.floor", args, cluster="long"),
+            "q_options": lambda args: async_iter(
+                "math.floor", args, q_options={"cluster": "long"}
+            ),
+            "Iter": lambda args: Iter(
+                "math.floor", args, kwargs={"cluster": "long"}
+            ).run(),
+            "Iter with q_options": lambda args: Iter(
+                "math.floor", args, kwargs={"q_options": {"cluster": "long"}}
+            ).run(),
+        }
+        for name, enqueue in ways.items():
+            with self.subTest(name):
+                group = enqueue([1.5, 2.5])
+
+                keys = [q.key for q in OrmQ.objects.all()]
+                self.assertEqual(keys, ["long", "long"])
+                for _ in keys:
+                    run_the_queue("long")
+                self.assertCountEqual(result(group), [1, 2])
+
+    def test_the_broker_wins(self):
+        # as in async_task
+        given = {"broker": get_broker("mine"), "cluster": "long"}
+
+        async_iter("math.floor", [1.5], **given)
+        Iter(
+            "math.floor", [1.5], broker=given["broker"], kwargs={"cluster": "long"}
+        ).run()
+
+        self.assertEqual([q.key for q in OrmQ.objects.all()], ["mine", "mine"])
 
 
 class IterOptionsTests(TransactionTestCase):
