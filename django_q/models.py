@@ -230,11 +230,14 @@ def validate_cron(value):
     try:
         conf.croniter.expand(value)
     except ValueError as e:
-        raise ValidationError(e)
+        raise ValidationError(e)  # type: ignore
 
 
 def validate_kwarg(value):
-    return value.isidentifier() and not iskeyword(value)
+    if not value.isidentifier() or iskeyword(value):
+        raise ValidationError(
+            _("%(value)r can not be the name of an argument"), params={"value": value}
+        )
 
 
 class Schedule(models.Model):
@@ -363,13 +366,13 @@ class Schedule(models.Model):
                 raise ImportError(
                     _("Please install croniter to enable cron expressions")
                 )
-            return conf.croniter(self.cron, localtime()).get_next(datetime)
+            return conf.croniter(self.cron, localtime()).get_next(datetime)  # type: ignore
 
         # the clock can change in between without making a difference to these two
         if self.schedule_type == self.MINUTES:
-            return next_run + timedelta(minutes=(self.minutes or 1))
+            return next_run + timedelta(minutes=(self.minutes or 1))  # type: ignore
         if self.schedule_type == self.HOURLY:
-            return next_run + timedelta(hours=1)
+            return next_run + timedelta(hours=1)  # type: ignore
 
         # months and years are counted on the local date, which can be another one in UTC
         local_run = localtime(next_run)
@@ -390,7 +393,7 @@ class Schedule(models.Model):
             add = timedelta(days=(add_years(local_run, 1) - local_run).days)
 
         # add normal timedelta, we will correct this later based on timezone
-        next_run += add
+        next_run += add  # type: ignore
 
         # Get localtimes and then remove the tzinfo, so we can get the actual difference
         current_next_run = localtime(next_run - add).replace(tzinfo=None)
@@ -422,14 +425,13 @@ class Schedule(models.Model):
 
     def save(self, *args, **kwargs):
         if self.pk is None and self.schedule_type == self.CRON:
-            self.next_run = self.calculate_next_run()
+            self.next_run = self.calculate_next_run()  # type: ignore
 
         return super().save(*args, **kwargs)
 
-    success.boolean = True
-    success.short_description = _("success")
-    last_run.allow_tags = True
-    last_run.short_description = _("last_run")
+    success.boolean = True  # type: ignore
+    success.short_description = _("success")  # type: ignore
+    last_run.short_description = _("last_run")  # type: ignore
 
     class Meta:
         app_label = "django_q"
@@ -501,13 +503,13 @@ class OrmQ(models.Model):
         exclude = {"id", "name", "group", "func", "args", "kwargs"}
         return {k: v for k, v in self.task.items() if k not in exclude}
 
-    func.short_description = _("Function")
-    task_id.short_description = _("Task id")
-    name.short_description = _("Name")
-    group.short_description = _("Group")
-    args.short_description = _("Arguments")
-    kwargs.short_description = _("Keyword arguments")
-    q_options.short_description = _("Queue options")
+    func.short_description = _("Function")  # type: ignore
+    task_id.short_description = _("Task id")  # type: ignore
+    name.short_description = _("Name")  # type: ignore
+    group.short_description = _("Group")  # type: ignore
+    args.short_description = _("Arguments")  # type: ignore
+    kwargs.short_description = _("Keyword arguments")  # type: ignore
+    q_options.short_description = _("Queue options")  # type: ignore
 
     class Meta:
         app_label = "django_q"

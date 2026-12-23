@@ -2,6 +2,7 @@
 
 # Standard
 from time import sleep, time
+from typing import Any
 
 # django
 from django.conf import settings
@@ -66,7 +67,7 @@ def async_task(func, *args, **kwargs):
     # get an id
     tag = uuid()
     # build the task package
-    task = {
+    task: dict[str, Any] = {
         "id": tag[1],
         "name": keywords.pop("task_name", None) or q_options.get("task_name") or tag[0],
         "func": func,
@@ -196,7 +197,7 @@ def arm_schedule(func, *args, name, on_existing="keep", **kwargs):
     new.next_run = _as_stored(new.next_run)
     if new.schedule_type == Schedule.CRON:
         # what save() does to a new one, here also to compare or to replace
-        new.next_run = new.calculate_next_run()
+        new.next_run = new.calculate_next_run()  # type: ignore
     if not _is_going_to_run(new):
         raise ValueError("with repeats=0 the schedule would never run")
     new.revision = 1
@@ -224,7 +225,7 @@ def arm_schedule(func, *args, name, on_existing="keep", **kwargs):
                     raise
                 # someone else created it in between: go back and lock that one
                 repeated = error
-    raise repeated
+    raise repeated  # type: ignore
 
 
 def _arm_existing(existing, new, on_existing):
@@ -256,9 +257,10 @@ def _is_going_to_run(s):
     return True
 
 
-def _as_stored(moment):
+def _as_stored(moment) -> Any:
     """The same moment as it comes from the database, to compare one with the other."""
-    moment = Schedule._meta.get_field("next_run").get_prep_value(moment)
+    field: Any = Schedule._meta.get_field("next_run")
+    moment = field.get_prep_value(moment)
     if not settings.USE_TZ and timezone.is_aware(moment):
         moment = timezone.make_naive(moment, timezone.get_default_timezone())
     return moment
@@ -496,6 +498,7 @@ def fetch_cached(task_id, wait=0, broker=None):
                 started=task["started"],
                 stopped=task["stopped"],
                 result=task["result"],
+                group=task.get("group"),
                 success=task["success"],
             )
         if (time() - start) * 1000 >= wait >= 0:

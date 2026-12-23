@@ -95,8 +95,7 @@ class StopWithTasksTests(RealClusterTestCase):
         markers = [f"{self.queue}:{uuid.uuid4().hex}" for _ in range(waiting)]
         for marker in markers:
             self.run_task(task, marker, waiting_seconds, payload)
-        in_the_queue = min(waiting, Conf.QUEUE_LIMIT)
-        self.stat(cluster, lambda stat: stat.task_q_size == in_the_queue)
+        self.wait_for_the_queue(cluster, min(waiting, Conf.QUEUE_LIMIT))
 
         cluster.stop_event.set()
 
@@ -190,7 +189,7 @@ class StopWithTasksTests(RealClusterTestCase):
         self.run_task("tests.tasks.report_pid_and_sleep", marker, 60)
         self.assertTrue(wait_until(lambda: cache.get(marker), 10))
         self.run_task("tests.tasks.report_pid_and_sleep", waiting, 0)
-        stat = self.stat(cluster, lambda stat: stat.task_q_size == 1)
+        stat = self.wait_for_the_queue(cluster, 1)
         cluster.stop_event.set()
         # the task and the pill
         self.stat(cluster, lambda stat: stat.task_q_size == 2)

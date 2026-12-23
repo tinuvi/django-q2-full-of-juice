@@ -14,6 +14,7 @@ from django_q.models import Failure, OrmQ, Schedule, Success, Task
 from django_q.tasks import async_task
 
 
+@admin.action(description=_("Resubmit selected tasks to queue"))
 def resubmit_task(model_admin, request, queryset):
     """Submit selected tasks back to the queue."""
     for task in queryset:
@@ -27,9 +28,6 @@ def resubmit_task(model_admin, request, queryset):
         )
         if isinstance(model_admin, FailAdmin):
             task.delete()
-
-
-resubmit_task.short_description = _("Resubmit selected tasks to queue")
 
 
 class TaskAdmin(admin.ModelAdmin):
@@ -61,7 +59,8 @@ class TaskAdmin(admin.ModelAdmin):
 
     def get_readonly_fields(self, request, obj=None):
         """Set all fields readonly."""
-        return list(self.readonly_fields) + [field.name for field in obj._meta.fields]
+        fields = obj._meta.fields  # type: ignore
+        return list(self.readonly_fields) + [field.name for field in fields]
 
     @admin.display(description=_("Time Taken"))
     def time_taken(self, obj):
@@ -92,7 +91,8 @@ class FailAdmin(admin.ModelAdmin):
 
     def get_readonly_fields(self, request, obj=None):
         """Set all fields readonly."""
-        return list(self.readonly_fields) + [field.name for field in obj._meta.fields]
+        fields = obj._meta.fields  # type: ignore
+        return list(self.readonly_fields) + [field.name for field in fields]
 
     @admin.display(description=_("Short result"))
     def short_result(self, obj):
@@ -137,12 +137,11 @@ class ScheduleAdmin(admin.ModelAdmin):
         )
         return qs
 
+    @admin.display(boolean=True, description=_("success"))
     def get_success(self, obj):
         return obj.task_success
 
-    get_success.boolean = True
-    get_success.short_description = _("success")
-
+    @admin.display(description=_("last_run"))
     def get_last_run(self, obj):
         if obj.task_name is not None:
             if obj.task_success:
@@ -151,9 +150,6 @@ class ScheduleAdmin(admin.ModelAdmin):
                 url = reverse("admin:django_q_failure_change", args=(obj.task_id,))
             return format_html('<a href="{}">[{}]</a>', url, obj.task_name)
         return None
-
-    get_last_run.allow_tags = True
-    get_last_run.short_description = _("last_run")
 
 
 class QueueAdmin(admin.ModelAdmin):

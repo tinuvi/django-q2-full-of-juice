@@ -108,7 +108,7 @@ class CroniterTests(SimpleTestCase):
 
     def test_validates_and_calculates_cron_expressions(self):
         self.assertIsNone(validate_cron("0 22 * * 1-5"))
-        with self.assertRaises(ValidationError):
+        with self.assertRaisesRegex(ValidationError, "out of range"):
             validate_cron("0 25 * * *")
         schedule = Schedule(schedule_type=Schedule.CRON, cron="30 4 * * *")
         next_run = schedule.calculate_next_run()

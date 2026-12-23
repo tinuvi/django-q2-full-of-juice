@@ -1,6 +1,7 @@
 """Package signing."""
 
 import pickle
+from typing import Any
 
 from django_q import core_signing as signing
 from django_q.conf import Conf
@@ -22,7 +23,7 @@ class SignedPackage:
         )
 
     @staticmethod
-    def loads(obj) -> any:
+    def loads(obj) -> Any:
         return signing.loads(
             obj, key=Conf.SECRET_KEY, salt=Conf.PREFIX, serializer=PickleSerializer
         )
@@ -36,5 +37,5 @@ class PickleSerializer:
         return pickle.dumps(obj, protocol=pickle.HIGHEST_PROTOCOL)
 
     @staticmethod
-    def loads(data) -> any:
+    def loads(data) -> Any:
         return pickle.loads(data)

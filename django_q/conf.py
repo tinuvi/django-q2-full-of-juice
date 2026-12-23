@@ -4,6 +4,7 @@ import signal
 import sys
 from copy import deepcopy
 from multiprocessing import cpu_count
+from typing import Any
 from warnings import warn
 
 from django.conf import settings
@@ -324,7 +325,7 @@ class Conf:
     TESTING = conf.get("testing", False)
 
     # Timezone for next_run, overrules Django timezone
-    TIME_ZONE = None
+    TIME_ZONE: Any = None
     if settings.USE_TZ:
         TIME_ZONE = conf.get("time_zone", settings.TIME_ZONE)
 

@@ -1,5 +1,6 @@
 import unittest
 from datetime import datetime, timedelta
+from functools import partial
 from multiprocessing import Event, Value
 from unittest import mock
 from unittest.mock import patch
@@ -13,11 +14,13 @@ from django.utils.timezone import is_naive
 
 from django_q.brokers import Broker, get_broker
 from django_q.conf import Conf
+from django_q.models import OrmQ
 from django_q.monitor import monitor
 from django_q.pusher import pusher
 from django_q.queues import Queue
 from django_q.scheduler import scheduler
-from django_q.tasks import Schedule, fetch
+from django_q.signing import SignedPackage
+from django_q.tasks import Schedule, arm_schedule, fetch
 from django_q.tasks import schedule as create_schedule
 from django_q.utils import add_months, localtime
 from django_q.worker import worker
@@ -361,6 +364,34 @@ class SchedulerTests(TransactionTestCase):
         self.assertIn("intended_date", task["kwargs"])
         self.assertEqual(task["kwargs"]["intended_date"], run_date.isoformat())
 
+    def test_what_can_not_be_the_name_of_an_argument_is_refused(self):
+        for name in ("intended-date", "1st", "class"):
+            for create in (create_schedule, partial(arm_schedule, name="a")):
+                with self.subTest(name, create=create):
+                    with self.assertRaises(ValidationError) as refused:
+                        create("math.floor", 1.5, intended_date_kwarg=name)
+
+                    self.assertEqual(
+                        refused.exception.message_dict,
+                        {
+                            "intended_date_kwarg": [
+                                f"'{name}' can not be the name of an argument"
+                            ]
+                        },
+                    )
+        self.assertFalse(Schedule.objects.exists())
+
+    def test_a_schedule_stored_with_such_a_name_still_runs(self):
+        run_date = timezone.now() - timedelta(hours=1)
+        Schedule.objects.create(
+            func="builtins.dict", next_run=run_date, intended_date_kwarg="intended-date"
+        )
+
+        scheduler(broker=self.broker)
+
+        (task,) = [SignedPackage.loads(q.payload) for q in OrmQ.objects.all()]
+        self.assertEqual(task["kwargs"], {"intended-date": run_date.isoformat()})
+
 
 class SchedulerOrmTests(TransactionTestCase):
     @override_settings(
@@ -480,6 +511,24 @@ class LocalDateTests(unittest.TestCase):
         self.assert_next_run(
             "America/New_York", Schedule.YEARLY, "2028-03-11 23:30", "2029-03-11 23:30"
         )
+
+    def test_each_type_moves_by_its_own_time(self):
+        for schedule_type, expected in (
+            (Schedule.HOURLY, "2027-05-10 11:30"),
+            (Schedule.DAILY, "2027-05-11 10:30"),
+            (Schedule.WEEKLY, "2027-05-17 10:30"),
+            (Schedule.BIWEEKLY, "2027-05-24 10:30"),
+            (Schedule.MONTHLY, "2027-06-10 10:30"),
+            (Schedule.BIMONTHLY, "2027-07-10 10:30"),
+            (Schedule.QUARTERLY, "2027-08-10 10:30"),
+            (Schedule.YEARLY, "2028-05-10 10:30"),
+            # without a number of minutes
+            (Schedule.MINUTES, "2027-05-10 10:31"),
+        ):
+            with self.subTest(schedule_type):
+                self.assert_next_run(
+                    "America/Sao_Paulo", schedule_type, "2027-05-10 10:30", expected
+                )
 
     def test_minutes_and_hours_take_a_naive_date(self):
         run = datetime(2027, 1, 28, 22)

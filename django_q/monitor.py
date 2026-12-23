@@ -146,7 +146,7 @@ def save_task(task, broker: Broker):
                     for success_task in success_tasks_qs.select_for_update()
                 ]
                 if task["success"] and len(success_tasks_pks) >= Conf.SAVE_LIMIT:
-                    success_tasks_qs.last().delete()
+                    success_tasks_qs.last().delete()  # type: ignore
 
         # check if this task has previous results
         try:

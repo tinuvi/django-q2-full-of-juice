@@ -204,7 +204,8 @@ class EnqueueSignalsTestCase(TransactionTestCase):
     def follow(self, signal, name):
         """Adds another signal to `self.events`."""
 
-        def receiver(task, **kwargs):
+        def receiver(sender, task, **kwargs):
+            self.assertEqual(sender, "django_q")
             self.events.append((name, task["id"]))
 
         self.listen(signal, receiver)

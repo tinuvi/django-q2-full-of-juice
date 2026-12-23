@@ -1,6 +1,7 @@
 import stat
 import tempfile
 from pathlib import Path
+from typing import Any
 
 from django.core.exceptions import ImproperlyConfigured
 
@@ -14,7 +15,7 @@ class Heartbeat:
     """
 
     def __init__(self, path=None):
-        self.path = Path(path) if path else None
+        self.path: Any = Path(path) if path else None
         self.failing = False
 
     def prepare(self):

@@ -72,6 +72,7 @@ Instead those tasks will run once when the cluster starts again and the schedule
 When [catch_up](configure.md#catch_up) is to `True` it may be useful for the task to know what was the date and time it was originally intended to run at.
 To achieve this, pass an identifier name to parameter `intended_date_kwarg` when creating the schedule. The intended datetime will then be passed - in isoformat string - as
 a kwarg with that identifier name to the task that has been created.
+A name that can not be an argument in Python, such as `intended-date` or `class`, is refused with a `ValidationError`.
 
 ## Management Commands
 

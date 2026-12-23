@@ -10,6 +10,7 @@ import uuid
 from multiprocessing import Process, current_process
 from queue import Full
 from time import monotonic, sleep
+from typing import Any
 
 # Django
 from django import core, db
@@ -125,9 +126,9 @@ class Cluster:
         # Cluster do not need an init or default broker except for testing,
         # The sentinel will create a broker for cluster and utilize ALT_CLUSTERS config in Conf.
         self.broker = broker  # DON'T USE get_broker() to set a default broker here.
-        self.sentinel = None
-        self.stop_event = None
-        self.start_event = None
+        self.sentinel: Any = None
+        self.stop_event: Any = None
+        self.start_event: Any = None
         self.pid = current_process().pid
         self.cluster_id = uuid.uuid4()
         self.host = socket.gethostname()
@@ -136,7 +137,7 @@ class Cluster:
         signal.signal(signal.SIGTERM, self.sig_handler)
         signal.signal(signal.SIGINT, self.sig_handler)
 
-    def start(self) -> int:
+    def start(self) -> int | None:
         if setproctitle:
             setproctitle.setproctitle(f"qcluster {current_process().name} {self.name}")
         self.stop_requested = False
@@ -243,7 +244,7 @@ class Cluster:
         return self.stop_requested
 
     @property
-    def stat(self) -> Status:
+    def stat(self) -> Status | None:
         if self.sentinel:
             return Stat.get(pid=self.pid, cluster_id=self.cluster_id)
         return Status(pid=self.pid, cluster_id=self.cluster_id)
@@ -304,10 +305,10 @@ class Sentinel:
         )
         self.result_queue = Queue()
         self.event_out = get_context().Event()
-        self.monitor = None
-        self.pusher = None
+        self.monitor: Any = None
+        self.pusher: Any = None
         self.heartbeat = Heartbeat(Conf.HEARTBEAT_FILE)
-        self.guarded_at = None
+        self.guarded_at: Any = None
         self.worker_was_killed = False
         if start:
             self.start()
@@ -326,7 +327,7 @@ class Sentinel:
         self.spawn_cluster()
         self.guard()
 
-    def status(self) -> str:
+    def status(self):
         if not self.start_event.is_set() and not self.stop_event.is_set():
             return Conf.STARTING
         elif self.start_event.is_set() and not self.stop_event.is_set():
@@ -342,7 +343,7 @@ class Sentinel:
         """
         :type target: function or class
         """
-        p = get_context().Process(
+        p: Any = get_context().Process(
             target=target, args=args, name=f"Process-{uuid.uuid4().hex}"
         )
         p.daemon = True
@@ -814,7 +815,7 @@ def set_cpu_affinity(n: int, process_ids: list, actual: bool = not Conf.TESTING)
         )
         actual = False
     # get the available processors
-    cpu_list = list(range(psutil.cpu_count()))
+    cpu_list = list(range(psutil.cpu_count()))  # type: ignore
     # affinities of 0 or gte cpu_count, equals to no affinity
     if not n or n >= len(cpu_list):
         return

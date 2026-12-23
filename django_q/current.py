@@ -6,7 +6,7 @@ from contextvars import ContextVar
 
 from django_q.options import Origin
 
-_current = ContextVar("django_q_current_run", default=None)
+_current: ContextVar = ContextVar("django_q_current_run", default=None)
 
 
 class Run:

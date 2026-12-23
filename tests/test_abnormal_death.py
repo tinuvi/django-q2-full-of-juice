@@ -14,6 +14,7 @@ import psutil
 from django.core.cache import cache
 from django.core.management import call_command
 from django.test import SimpleTestCase, TransactionTestCase
+from django.utils import timezone
 
 from django_q import cluster as cluster_module
 from django_q.brokers import get_broker
@@ -1111,6 +1112,17 @@ class RealClusterTestCase(TransactionTestCase):
         stat = wait_until(find, timeout)
         self.assertIsNotNone(stat, "the cluster did not report the expected status")
         return stat
+
+    def wait_for_the_queue(self, owner, size):
+        """
+        Waits until so many tasks are in the task queue. For when the workers are busy
+        already: a status from before that can have the same size, because their own
+        tasks went through the queue.
+        """
+        now = timezone.now()
+        return self.stat(
+            owner, lambda stat: stat.timestamp > now and stat.task_q_size == size
+        )
 
     def run_task(self, func="tests.tasks.set_cache_marker", *args, **kwargs) -> str:
         """Queues a task and returns the cache key `set_cache_marker` leaves."""

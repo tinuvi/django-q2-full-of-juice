@@ -186,6 +186,16 @@ class ClusterOfAChainTests(TransactionTestCase):
 
         self.assert_runs_on(Conf.CLUSTER_NAME, "long", "long")
 
+    def test_a_cached_link_without_a_cluster_follows_the_one_before(self):
+        async_chain(
+            [("math.floor", (1.5,), {"cluster": "long"}), ("math.floor", (2.5,))],
+            cached=60,
+        )
+
+        run_the_queue("long")
+
+        self.assertEqual(OrmQ.objects.get().key, "long")
+
     def test_a_link_wins_over_the_broker_of_the_chain(self):
         chain = Chain(broker=get_broker("long"))
         chain.append("math.floor", 1.5)

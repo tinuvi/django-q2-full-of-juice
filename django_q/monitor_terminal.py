@@ -1,4 +1,5 @@
 from datetime import timedelta
+from typing import Any
 
 # django
 from django.db.models import F, Sum
@@ -21,9 +22,9 @@ except ImportError:
 
 def get_process_mb(pid):
     try:
-        process = psutil.Process(pid)
+        process = psutil.Process(pid)  # type: ignore
         mb_used = round(process.memory_info().rss / 1024**2, 2)
-    except psutil.NoSuchProcess:
+    except psutil.NoSuchProcess:  # type: ignore
         mb_used = "NO_PROCESS_FOUND"
     return mb_used
 
@@ -137,7 +138,7 @@ def monitor(run_once=False, broker=None):
                 )
                 print(
                     term.move(i, 3 * col_width)
-                    + term.center(workers, width=col_width - 1)
+                    + term.center(workers, width=col_width - 1)  # type: ignore
                 )
                 print(
                     term.move(i, 4 * col_width)
@@ -164,7 +165,7 @@ def monitor(run_once=False, broker=None):
                 queue_size = f"{queue_size}({lock_size})"
             print(
                 term.move(i, 0)
-                + term.white_on_cyan(term.center(broker.info(), width=col_width * 2))
+                + term.white_on_cyan(term.center(broker.info(), width=col_width * 2))  # type: ignore
             )
             print(
                 term.move(i, 2 * col_width)
@@ -432,11 +433,10 @@ def memory(run_once=False, workers=False, broker=None):
                     if isinstance(result, str):
                         result = 0
                     workers_mb += result
+                workers_text: Any = workers_mb or "NO_PROCESSES_FOUND"
                 print(
                     term.move(row, 7 * col_width)
-                    + term.center(
-                        workers_mb or "NO_PROCESSES_FOUND", width=col_width - 1
-                    )
+                    + term.center(workers_text, width=col_width - 1)
                 )
                 row += 1
             # each worker's memory usage

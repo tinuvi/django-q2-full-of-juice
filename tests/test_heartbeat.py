@@ -324,14 +324,7 @@ class ClusterHeartbeatTests(HeartbeatDirectoryMixin, RealClusterTestCase):
         self.assertTrue(wait_until(lambda: cache.get(started), 10))
         for number in range(waiting_tasks):
             self.run_task(task, f"{self.queue}:{number}", 0, payload)
-        self.assertTrue(
-            wait_until(
-                lambda: self.stat(cluster).task_q_size
-                == min(waiting_tasks, Conf.QUEUE_LIMIT),
-                10,
-            ),
-            "the pusher did not pick up the tasks",
-        )
+        self.wait_for_the_queue(cluster, min(waiting_tasks, Conf.QUEUE_LIMIT))
         cluster.stop_event.set()
         return cluster
 

@@ -2,7 +2,6 @@ import contextlib
 import pydoc
 import sys
 import traceback
-from multiprocessing import Value
 from multiprocessing.process import current_process
 from multiprocessing.queues import Queue
 
@@ -41,9 +40,9 @@ except ModuleNotFoundError:
 def worker(
     task_queue: Queue,
     result_queue: Queue,
-    timer: Value,
+    timer,
     timeout: int = Conf.TIMEOUT,
-    handovers: Value = None,
+    handovers=None,
 ):
     """
     Takes a task from the task queue, tries to execute it and puts the result back in
@@ -116,7 +115,7 @@ def worker(
                 # raise a meaningfull error if task["func"] is not a valid function
                 raise ValueError(f"Function {task['func']} is not defined")
             with TimeoutHandler(timer_value), running(task) as run:
-                res = f(*task["args"], **task["kwargs"])
+                res = f(*task["args"], **task["kwargs"])  # type: ignore
                 if isinstance(res, QuerySet):
                     # its query runs now. When the result is handed over, there is no
                     # timeout and a failure is lost.

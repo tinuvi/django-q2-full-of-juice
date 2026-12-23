@@ -17,6 +17,9 @@ and this project adheres to [Semantic Versioning](https://semver.org/spec/v2.0.0
 - `result_group_cached` and `fetch_group_cached` count the results with the `broker` they are given. With `count` they looked at the default cluster, and waited for the whole `wait`, or with no end without one.
 - The `hook` of a task with `cached`, or with the setting of the same name, is called when the result gets to the cache. It was only called if somebody saved that task to the database later. A task that fails calls it again on each retry.
 - A process that starts a cluster from its own code, with `call_command("qcluster", run_once=True)` or `Cluster().start()`, keeps working with the database when the start method is `fork`. The cluster closed the connection it inherited, which was the one of that process, and the next query failed with `server closed the connection unexpectedly`. That process now gets a new connection.
+- **Breaking:** `schedule` and `arm_schedule` refuse an `intended_date_kwarg` that can not be the name of an argument, such as `intended-date` or `class`, with a `ValidationError`. The check was there but never refused anything. A schedule that is already stored keeps running, but `arm_schedule` also refuses that name when the schedule exists, and the admin asks for a valid one the next time you save it.
+- A task with `cached` keeps its `group` when it is read with `fetch(task_id, cached=True)`, as it did with `fetch_group`.
+- `HumanHasher` raises a `ValueError` for a list that does not have 256 words. It failed with a `TypeError` about a missing argument.
 
 ### Removed
 - **Breaking:** the support for databases other than PostgreSQL, the only one the library is tested on. The scheduler relies on its row locks, which SQLite ignores. The code that made an exception for the others is gone, so with them [`end_schedule`](https://tinuvi.github.io/django-q2-full-of-juice/schedules/#end_schedule), for example, no longer works.
