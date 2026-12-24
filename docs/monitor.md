@@ -10,7 +10,7 @@ The local memory backend does not work, because each process has its own.
 from django_q.status import Stat
 
 for stat in Stat.get_all():
-    print(stat.cluster_id, stat.status)
+    print(stat.cluster_name, stat.host, stat.status)
 
 # or if you know the cluster
 stat = Stat.get(pid=pid, cluster_id=cluster_id)
@@ -48,6 +48,7 @@ Cluster status object.
 | Attribute | Description |
 |---|---|
 | `cluster_id` | Id of this cluster, a UUID. |
+| `cluster_name` | The name of this cluster, which is also the name of the [queue](cluster.md#multiple-queues) it works on. `None` when there is no saved status for the cluster, or when 0.6.0 or earlier saved it. |
 | `host` | The hostname of the server this cluster is running on. |
 | `pid` | The pid of the parent of the sentinel: the process that started the cluster, or the fork server when the [start_method](configure.md#start_method) is `forkserver`. |
 | `tob` | Time Of Birth |

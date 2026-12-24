@@ -1,6 +1,6 @@
 import math
 import socket
-from typing import Any, Union
+from typing import Any, Optional, Union
 
 from django.utils import timezone
 
@@ -15,6 +15,9 @@ STAT_GRACE = 10
 
 class Status:
     """Cluster status base class."""
+
+    # here for a status saved by a version that did not have it
+    cluster_name: Optional[str] = None
 
     def __init__(self, pid, cluster_id):
         self.workers = []
@@ -40,6 +43,7 @@ class Stat(Status):
             sentinel.parent_pid or sentinel.pid, cluster_id=sentinel.cluster_id
         )
         self.broker = sentinel.broker or get_broker()
+        self.cluster_name = self.broker.list_key
         self.tob = sentinel.tob
         self.reincarnations = sentinel.reincarnations
         self.sentinel = sentinel.pid
