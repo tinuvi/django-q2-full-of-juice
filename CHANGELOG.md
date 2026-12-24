@@ -12,8 +12,8 @@ There are no migrations. What can break a project is marked as **Breaking** belo
 - **Breaking:** schedules with a cron expression need [`croniter`](https://github.com/pallets-eco/croniter) 6.1 or later. With an older one, a schedule can run one hour off, or twice, on the first run after the clock changes: `0 22 * * 1-5` could run at 21:00 and at 22:00 on the Monday after. The `testing` extra asks for it, and nothing else checks the version that you have. If you upgrade it:
   - A schedule whose time is in the hour that the clock repeats, such as `30 1 * * *` in New York, now runs twice that day. It ran once, and one hour late the day after.
   - `croniter` 7.0 and 8.0 [give another meaning to some expressions](https://github.com/pallets-eco/croniter/blob/8.0.1/CHANGELOG.rst). With 8.0, for example, `0 0 13 * fri#2` only runs on a Friday the 13th, instead of on the second Friday of each month, and `0 0 */5 * 0-6` runs every day.
-  - They also refuse some that were accepted, such as `0 0 * * 5,5#3`. A stored schedule with one of them does not run, and logs an error in each round of the scheduler. To find them, call `django_q.models.validate_cron(schedule.cron)` on each schedule of the type `CRON`.
-  - `croniter>=6.1,<7` gets the clock right without the changes of 7.0 and 8.0.
+  - They also refuse some that were accepted, such as `0 0 0 * * *`, and 8.0 also `0 0 * * 5,5#3`. A stored schedule with one of them does not run, and logs an error in each round of the scheduler. To find them, call `django_q.models.validate_cron(schedule.cron)` on each schedule of the type `CRON`.
+  - `croniter>=6.1,<7` gets the clock right without the changes of 7.0 and 8.0. It has one of its own: a step that starts at the maximum of its field counts from the minimum, so `0 9 * * 6/1` runs every day and `59/15 * * * *` every 15 minutes.
 
 ### Fixed
 - `Stat.get_all()` no longer leaves out a running cluster when another one is gone, such as after a deploy. It could happen once for each one that was gone, and a health check that reads it would fail.
