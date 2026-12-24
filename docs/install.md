@@ -62,12 +62,6 @@ Django Q2 is tested for Python 3.12 and 3.13.
 
 ### Optional
 
-- [Blessed](https://github.com/jquast/blessed) is used to display the statistics in the terminal:
-
-    ```bash
-    pip install blessed
-    ```
-
 - <a id="psutil_package"></a>[Psutil](https://github.com/giampaolo/psutil) is an optional requirement and adds CPU affinity settings to the cluster:
 
     ```bash
@@ -86,10 +80,10 @@ Django Q2 is tested for Python 3.12 and 3.13.
     pip install django-q2-full-of-juice[rollbar]
     ```
 
-- <a id="croniter_package"></a>[Croniter](https://github.com/kiorky/croniter) is an optional package that is used to parse cron expressions for the scheduler:
+- <a id="croniter_package"></a>[Croniter](https://github.com/pallets-eco/croniter) is an optional package that is used to parse cron expressions for the scheduler. Use version 6.1 or later: with an older one, a schedule can run one hour off, or twice, on the first run after the clock changes. Versions 7.0 and 8.0 [give another meaning to some expressions, and refuse others](https://github.com/pallets-eco/croniter/blob/8.0.1/CHANGELOG.rst):
 
     ```bash
-    pip install croniter
+    pip install "croniter>=6.1"
     ```
 
 ## Add-ons
@@ -112,7 +106,7 @@ Django Q2 is tested for Python 3.12 and 3.13.
 
 Running Django Q2 on OS X should work fine, except for the following known issues:
 
-- `multiprocessing.Queue.qsize()` is not supported. This leads to the monitor not reporting the internal queue size of clusters running under OS X.
+- `multiprocessing.Queue.qsize()` is not supported. This leads to the [status](monitor.md#status) not reporting the internal queue size of clusters running under OS X.
 - CPU count through `multiprocessing.cpu_count()` does not work. Installing [psutil](#psutil_package) provides Django Q2 with an alternative way of determining the number of CPUs on your system.
 - CPU affinity is provided by [psutil](#psutil_package) which at this time does not support this feature on OS X. The code however is aware of this and will fake the CPU affinity assignment in the logs without actually assigning it. This way you can still develop with this setting.
 
@@ -125,7 +119,6 @@ Other known issues are:
 
 - `os.getppid()` is only supported under Windows since Python 3.2. If you use an older version you need to install [psutil](#psutil_package) as an alternative.
 - CPU count through `multiprocessing.cpu_count()` occasionally fails on servers. Installing [psutil](#psutil_package) provides Django Q2 with an alternative way of determining the number of CPUs on your system.
-- The monitor and info commands rely on the Curses package which is not officially supported on Windows.
 
 ## Python
 

@@ -25,15 +25,3 @@ class CommandsTests(TransactionTestCase):
             close_idle_connections()
 
         self.assertTrue(Schedule.objects.exists())
-
-    def test_qmonitor(self):
-        call_command("qmonitor", run_once=True)
-
-    def test_qinfo(self):
-        call_command("qinfo")
-        call_command("qinfo", config=True)
-        call_command("qinfo", ids=True)
-
-    def test_qmemory(self):
-        call_command("qmemory", run_once=True)
-        call_command("qmemory", workers=True, run_once=True)

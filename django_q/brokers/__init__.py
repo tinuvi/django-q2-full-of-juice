@@ -136,18 +136,9 @@ class Broker:
         """
         if not self.cache:
             return
-        key_list = self.cache.get(Conf.Q_STAT)
-        if not key_list or len(key_list) == 0:
-            return []
-        stats = []
-        for key in key_list:
-            stat = self.cache.get(key)
-            if stat:
-                stats.append(stat)
-            else:
-                key_list.remove(key)
-        self.cache.set(Conf.Q_STAT, key_list)
-        return stats
+        # `set_stat` removes the keys of the clusters that are gone
+        key_list = self.cache.get(Conf.Q_STAT, [])
+        return [stat for stat in map(self.cache.get, key_list) if stat]
 
     @staticmethod
     def get_cache() -> Any:

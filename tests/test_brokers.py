@@ -202,6 +202,18 @@ class BrokerBaseTests(unittest.TestCase):
         self.assertIn(b_key, key_list)
         self.assertEqual(broker.get_stat(b_key), "state_b")
 
+    def test_a_cluster_that_is_gone_does_not_hide_the_next_one(self):
+        broker = Broker()
+        keys = [f"{Conf.Q_STAT}:{name}" for name in "ABC"]
+        broker.cache.delete(Conf.Q_STAT)
+        for key in keys:
+            broker.set_stat(key, f"state of {key}", 3)
+        broker.cache.delete(keys[0])
+
+        stats = broker.get_stats(f"{Conf.Q_STAT}:*")
+
+        self.assertEqual(stats, [f"state of {key}" for key in keys[1:]])
+
     def test_broker_set_stat_skips_master_list_write_on_repeat(self):
         # set_stat should only write the master list when membership changes
         broker = Broker()

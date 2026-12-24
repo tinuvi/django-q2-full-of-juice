@@ -1,8 +1,8 @@
 import logging
 import os
 import signal
-import sys
 from copy import deepcopy
+from importlib.metadata import entry_points
 from multiprocessing import cpu_count
 from typing import Any
 from warnings import warn
@@ -10,12 +10,6 @@ from warnings import warn
 from django.conf import settings
 from django.core.exceptions import ImproperlyConfigured
 from django.utils.translation import gettext_lazy as _
-
-# The "selectable" entry points were introduced in importlib_metadata 3.6 and Python 3.10.
-if sys.version_info < (3, 10):
-    from importlib_metadata import entry_points
-else:
-    from importlib.metadata import entry_points
 
 # optional
 try:

@@ -4,9 +4,19 @@ All notable changes to this project will be documented in this file.
 The format is based on [Keep a Changelog](https://keepachangelog.com/en/1.0.0/),
 and this project adheres to [Semantic Versioning](https://semver.org/spec/v2.0.0.html).
 
-## [Unreleased]
+## [0.6.0](https://github.com/tinuvi/django-q2-full-of-juice/tree/0.6.0) (2026-12-24)
+
+There are no migrations. What can break a project is marked as **Breaking** below.
+
+### Changed
+- **Breaking:** schedules with a cron expression need [`croniter`](https://github.com/pallets-eco/croniter) 6.1 or later. With an older one, a schedule can run one hour off, or twice, on the first run after the clock changes: `0 22 * * 1-5` could run at 21:00 and at 22:00 on the Monday after. The `testing` extra asks for it, and nothing else checks the version that you have. If you upgrade it:
+  - A schedule whose time is in the hour that the clock repeats, such as `30 1 * * *` in New York, now runs twice that day. It ran once, and one hour late the day after.
+  - `croniter` 7.0 and 8.0 [give another meaning to some expressions](https://github.com/pallets-eco/croniter/blob/8.0.1/CHANGELOG.rst). With 8.0, for example, `0 0 13 * fri#2` only runs on a Friday the 13th, instead of on the second Friday of each month, and `0 0 */5 * 0-6` runs every day.
+  - They also refuse some that were accepted, such as `0 0 0 * * *`, and 8.0 also `0 0 * * 5,5#3`. A stored schedule with one of them does not run, and logs an error in each round of the scheduler. To find them, call `django_q.models.validate_cron(schedule.cron)` on each schedule of the type `CRON`.
+  - `croniter>=6.1,<7` gets the clock right without the changes of 7.0 and 8.0. It has one of its own: a step that starts at the maximum of its field counts from the minimum, so `0 9 * * 6/1` runs every day and `59/15 * * * *` every 15 minutes.
 
 ### Fixed
+- `Stat.get_all()` no longer leaves out a running cluster when another one is gone, such as after a deploy. It could happen once for each one that was gone, and a health check that reads it would fail.
 - Monthly, bimonthly, quarterly and yearly schedules keep their day in the [`time_zone`](https://tinuvi.github.io/django-q2-full-of-juice/configure/#time_zone) of the project. The months were counted in UTC, so a run on January 28 at 22:00 in São Paulo was followed by one on February 27. A yearly one also keeps its hour when the clock changes, [unless the clock skips it](https://tinuvi.github.io/django-q2-full-of-juice/configure/#time_zone).
   - A schedule that has already moved stays on its new day until you change its `next_run`.
   - One that runs late on the last day of the month could stay there by accident, because in UTC that was the 1st. It now moves to the 28th after February, [as documented](https://tinuvi.github.io/django-q2-full-of-juice/schedules/#last_day_of_the_month). To always run on the last day, use a cron expression such as `0 22 L * *`.
@@ -22,6 +32,9 @@ and this project adheres to [Semantic Versioning](https://semver.org/spec/v2.0.0
 - `HumanHasher` raises a `ValueError` for a list that does not have 256 words. It failed with a `TypeError` about a missing argument.
 
 ### Removed
+- **Breaking:** the `qmonitor`, `qmemory` and `qinfo` commands, with `django_q.monitor_terminal`. They drew a screen for a person at a terminal, and were of little use in a container or to a script. The status of the clusters that they showed is still in [`django_q.status.Stat`](https://tinuvi.github.io/django-q2-full-of-juice/monitor/). The task rate and the average time of `qinfo`, and the memory of `qmemory`, have no replacement. `blessed` and `wcwidth` are not used anymore, so you can remove them from your project, and the `testing` extra does not install them.
+- **Breaking:** `django_q.VERSION`, which said `1.10.0` in every version of this library. Use `importlib.metadata.version("django-q2-full-of-juice")`.
+- The support for `pytz`, which was only used with the `USE_DEPRECATED_PYTZ` setting that Django 5.0 removed. The time zones always come from `zoneinfo`.
 - **Breaking:** the support for databases other than PostgreSQL, the only one the library is tested on. The scheduler relies on its row locks, which SQLite ignores. The code that made an exception for the others is gone, so with them [`end_schedule`](https://tinuvi.github.io/django-q2-full-of-juice/schedules/#end_schedule), for example, no longer works.
 - The translation catalogs. The library is available in English only. No version of `django-q2-full-of-juice` on PyPI had them compiled, so nothing changes unless your project compiled them itself, for example with `compilemessages` in a folder that has the virtual environment inside. Such a project now sees English in the admin and in the logs.
 
