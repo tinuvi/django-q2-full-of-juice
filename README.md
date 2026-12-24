@@ -78,7 +78,7 @@ Everything the library provides, at a glance. **How you get it** points at the A
 
 | Capability | Status | How you get it |
 |---|---|---|
-| Management CLI: `qcluster` / `qmonitor` / `qmemory` / `qinfo` | ✅ | `python manage.py qmonitor` |
+| Status of the running clusters | ✅ | `Stat.get_all()` from `django_q.status` |
 | Django Admin integration | ⚙️ | tasks & schedules visible in the Admin |
 | Pluggable error reporters (Sentry / Rollbar) | 🧩 | `Q_CLUSTER={"error_reporter": {...}}` + reporter plugin |
 | Lifecycle signals (`post_spawn`, `pre_enqueue`, `post_enqueue`, `pre_execute`, `post_execute`, `post_execute_in_worker`) | ✅ | connect Django signals from `django_q.signals` |
@@ -193,31 +193,13 @@ For full configuration options, see the [configuration documentation](https://ti
 
 ## Management Commands
 
-For the management commands to work, you will need to install Blessed: https://github.com/jquast/blessed
-
 Start a cluster with:
 
 ```bash
 python manage.py qcluster
 ```
 
-Monitor your clusters with:
-
-```bash
-python manage.py qmonitor
-```
-
-Monitor your clusters' memory usage with:
-
-```bash
-python manage.py qmemory
-```
-
-Check overall statistics with:
-
-```bash
-python manage.py qinfo
-```
+To see the status of the running clusters, see [Monitor](https://tinuvi.github.io/django-q2-full-of-juice/monitor/).
 
 ## Creating Tasks
 

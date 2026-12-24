@@ -4,7 +4,12 @@ All notable changes to this project will be documented in this file.
 The format is based on [Keep a Changelog](https://keepachangelog.com/en/1.0.0/),
 and this project adheres to [Semantic Versioning](https://semver.org/spec/v2.0.0.html).
 
-## [Unreleased]
+## [0.6.0](https://github.com/tinuvi/django-q2-full-of-juice/tree/0.6.0) (2026-12-24)
+
+There are no migrations. What can break a project is marked as **Breaking** below.
+
+### Changed
+- Schedules with a cron expression need [`croniter`](https://github.com/pallets-eco/croniter) 6.1 or later. With an older one, which counts with `pytz`, a schedule can run one hour off, or twice, when the clock changes: `0 22 * * 1-5` ran at 21:00 and at 22:00 on the Monday after. Nothing checks the version that you have, so upgrade it. The `testing` extra asks for it, and no longer installs `blessed` and `wcwidth`.
 
 ### Fixed
 - Monthly, bimonthly, quarterly and yearly schedules keep their day in the [`time_zone`](https://tinuvi.github.io/django-q2-full-of-juice/configure/#time_zone) of the project. The months were counted in UTC, so a run on January 28 at 22:00 in São Paulo was followed by one on February 27. A yearly one also keeps its hour when the clock changes, [unless the clock skips it](https://tinuvi.github.io/django-q2-full-of-juice/configure/#time_zone).
@@ -22,6 +27,9 @@ and this project adheres to [Semantic Versioning](https://semver.org/spec/v2.0.0
 - `HumanHasher` raises a `ValueError` for a list that does not have 256 words. It failed with a `TypeError` about a missing argument.
 
 ### Removed
+- **Breaking:** the `qmonitor`, `qmemory` and `qinfo` commands, with `django_q.monitor_terminal`. They drew a screen for a person at a terminal, and were of little use in a container or to a script. The status of the clusters that they showed is still in [`django_q.status.Stat`](https://tinuvi.github.io/django-q2-full-of-juice/monitor/). `blessed` and `wcwidth` are not used anymore, so you can remove them from your project.
+- **Breaking:** `django_q.VERSION`, which said `1.10.0` in every version of this library. Use `importlib.metadata.version("django-q2-full-of-juice")`.
+- The support for `pytz`, which was only used with the `USE_DEPRECATED_PYTZ` setting that Django 5.0 removed. The time zones always come from `zoneinfo`.
 - **Breaking:** the support for databases other than PostgreSQL, the only one the library is tested on. The scheduler relies on its row locks, which SQLite ignores. The code that made an exception for the others is gone, so with them [`end_schedule`](https://tinuvi.github.io/django-q2-full-of-juice/schedules/#end_schedule), for example, no longer works.
 - The translation catalogs. The library is available in English only. No version of `django-q2-full-of-juice` on PyPI had them compiled, so nothing changes unless your project compiled them itself, for example with `compilemessages` in a folder that has the virtual environment inside. Such a project now sees English in the admin and in the logs.
 

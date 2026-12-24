@@ -17,7 +17,7 @@ Django Q2 is a native Django task queue, scheduler and worker application using 
 - Result hooks, groups and chains
 - Django Admin integration
 - PaaS compatible with multiple instances
-- Multi cluster monitor
+- Status of every running cluster
 - Queue in your own database: transactional enqueue and guaranteed delivery
 - Rollbar and Sentry support
 
@@ -99,7 +99,7 @@ Everything the library provides, at a glance. **How you get it** points at the A
 
 | Capability | Status | How you get it |
 |---|---|---|
-| Management CLI: `qcluster` / `qmonitor` / `qmemory` / `qinfo` | ✅ | `python manage.py qmonitor` |
+| Status of the running clusters | ✅ | `Stat.get_all()` from `django_q.status` — see [Monitor](monitor.md) |
 | Django Admin integration | ⚙️ | tasks & schedules visible in the Admin |
 | Pluggable error reporters (Sentry / Rollbar) | 🧩 | `Q_CLUSTER={"error_reporter": {...}}` + reporter plugin |
 | Lifecycle signals (`post_spawn`, `pre_enqueue`, `post_enqueue`, `pre_execute`, `post_execute`, `post_execute_in_worker`) | ✅ | connect Django signals from [`django_q.signals`](signals.md) |

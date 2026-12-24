@@ -512,6 +512,25 @@ class LocalDateTests(unittest.TestCase):
             "America/New_York", Schedule.YEARLY, "2028-03-11 23:30", "2029-03-11 23:30"
         )
 
+    def test_a_cron_expression_keeps_its_hour_when_the_clock_changes(self):
+        tz = ZoneInfo("Europe/Amsterdam")
+        schedule = Schedule(
+            func="math.sqrt", schedule_type=Schedule.CRON, cron="0 22 * * 1-5"
+        )
+        for now, expected in (
+            # Saturday, before the clock goes forward and before it goes back
+            ("2026-03-28 23:30", "2026-03-30 22:00 +0200"),
+            ("2026-10-24 22:10", "2026-10-26 22:00 +0100"),
+        ):
+            now = datetime.fromisoformat(now).replace(tzinfo=tz)
+            with (
+                self.subTest(now=now),
+                patch("django_q.models.localtime", return_value=now),
+            ):
+                next_run = schedule.calculate_next_run()
+
+                self.assertEqual(f"{next_run:%Y-%m-%d %H:%M %z}", expected)
+
     def test_each_type_moves_by_its_own_time(self):
         for schedule_type, expected in (
             (Schedule.HOURLY, "2027-05-10 11:30"),
