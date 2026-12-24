@@ -30,10 +30,9 @@ class StatTests(TransactionTestCase):
         self.stat(default, get_broker()).save()
         self.stat(long, get_broker("long")).save()
 
-        names = {stat.cluster_id: stat.cluster_name for stat in Stat.get_all()}
-
-        self.assertEqual(names[default], Conf.CLUSTER_NAME)
-        self.assertEqual(names[long], "long")
+        for cluster_id, name in ((default, Conf.CLUSTER_NAME), (long, "long")):
+            stat = Stat.get(pid=0, cluster_id=cluster_id)
+            self.assertEqual(stat.cluster_name, name)
 
     def test_a_status_saved_before_it_had_the_name(self):
         cluster_id = uuid.uuid4()

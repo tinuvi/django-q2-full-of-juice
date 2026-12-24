@@ -7,7 +7,7 @@ and this project adheres to [Semantic Versioning](https://semver.org/spec/v2.0.0
 ## [Unreleased]
 
 ### Added
-- [`Stat.cluster_name`](https://tinuvi.github.io/django-q2-full-of-juice/monitor/#stat), the name of the cluster and of the queue it works on. With [multiple queues](https://tinuvi.github.io/django-q2-full-of-juice/cluster/#multiple-queues), nothing in the status told one cluster from another.
+- [`Stat.cluster_name`](https://tinuvi.github.io/django-q2-full-of-juice/monitor/#stat), the name of the cluster and of the queue it works on. With [multiple queues](https://tinuvi.github.io/django-q2-full-of-juice/cluster/#multiple-queues), nothing in the status told which queue a cluster works on.
 
 ## [0.6.0](https://github.com/tinuvi/django-q2-full-of-juice/tree/0.6.0) (2026-12-24)
 
