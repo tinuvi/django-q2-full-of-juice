@@ -4,7 +4,9 @@ All notable changes to this project will be documented in this file.
 The format is based on [Keep a Changelog](https://keepachangelog.com/en/1.0.0/),
 and this project adheres to [Semantic Versioning](https://semver.org/spec/v2.0.0.html).
 
-## [Unreleased]
+## [0.7.0](https://github.com/tinuvi/django-q2-full-of-juice/tree/0.7.0) (2026-12-24)
+
+There are no migrations, and nothing that can break a project.
 
 ### Added
 - [`Stat.cluster_name`](https://tinuvi.github.io/django-q2-full-of-juice/monitor/#stat), the name of the cluster and of the queue it works on. With [multiple queues](https://tinuvi.github.io/django-q2-full-of-juice/cluster/#multiple-queues), nothing in the status told which queue a cluster works on.
