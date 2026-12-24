@@ -80,7 +80,7 @@ Django Q2 is tested for Python 3.12 and 3.13.
     pip install django-q2-full-of-juice[rollbar]
     ```
 
-- <a id="croniter_package"></a>[Croniter](https://github.com/pallets-eco/croniter) is an optional package that is used to parse cron expressions for the scheduler. Use version 6.1 or later: with an older one, a schedule can run one hour off, or twice, when the clock changes:
+- <a id="croniter_package"></a>[Croniter](https://github.com/pallets-eco/croniter) is an optional package that is used to parse cron expressions for the scheduler. Use version 6.1 or later: with an older one, a schedule can run one hour off, or twice, on the first run after the clock changes. Versions 7.0 and 8.0 [give another meaning to some expressions, and refuse others](https://github.com/pallets-eco/croniter/blob/8.0.1/CHANGELOG.rst):
 
     ```bash
     pip install "croniter>=6.1"

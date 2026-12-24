@@ -35,7 +35,7 @@ For a liveness probe use a [heartbeat file](cluster.md#health_checks) instead, w
 
 - A `task_q_size` that keeps rising means that you are taking on more tasks than your cluster can handle. It stops at the [queue_limit](configure.md#queue_limit). If it is always there and there are resources left, it may be time to add another cluster.
 - `done_q_size` normally takes slightly longer to clear than the task queue, since the results are saved by a single process that has to access the database.
-- An unusually high number of `reincarnations` means repeated task errors or severe timeouts. Check your logs: the line of each sudden death carries the exit code of the process and the signal that killed it.
+- An unusually high number of `reincarnations` means many recycles, timeouts or sudden deaths. Check your logs: the line of each sudden death carries the exit code of the process and the signal that killed it.
 
 ## Reference
 
@@ -49,7 +49,7 @@ Cluster status object.
 |---|---|
 | `cluster_id` | Id of this cluster, a UUID. |
 | `host` | The hostname of the server this cluster is running on. |
-| `pid` | The pid of the process that started the cluster. |
+| `pid` | The pid of the parent of the sentinel: the process that started the cluster, or the fork server when the [start_method](configure.md#start_method) is `forkserver`. |
 | `tob` | Time Of Birth |
 | `timestamp` | When this status was saved. |
 | `reincarnations` | The number of times the sentinel had to start a new process, after a recycle, a sudden death or a timeout. |
@@ -72,14 +72,14 @@ Cluster status object.
 
 | Method | Description |
 |---|---|
-| `get(pid, cluster_id, broker=None)` | Gets the current status of a cluster. One that is not running is `Stopped`, with the `pid` you give. Takes an optional broker connection. |
+| `get(pid, cluster_id, broker=None)` | Gets the `Stat` of a cluster. For one that is not running it returns an object without the methods above, with the `Stopped` status and the `pid` you give. Takes an optional broker connection. |
 | `get_all(broker=None)` | Returns a list of `Stat` objects for all active clusters. Takes an optional broker connection. |
 
 ### Cluster status
 
 - **Starting** The cluster is spawning workers and getting ready.
-- **Idle** Everything is ok, but there are no tasks to process.
-- **Working** Processing tasks like a good cluster should.
+- **Idle** Nothing is waiting in the queues. The workers can still be busy with a task.
+- **Working** There are tasks or results waiting in the queues.
 - **Stopping** The cluster does not take on any new tasks and is finishing.
 - **Stopped** All tasks have been processed and the cluster is shutting down.
 

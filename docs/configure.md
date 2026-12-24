@@ -86,7 +86,7 @@ See [retry](#retry) for details how to set values for timeout and retry.
 
 The timezone the scheduler counts in: a daily schedule keeps its hour when the clock changes, and a monthly one keeps its day. Defaults to `settings.TIME_ZONE` if `USE_TZ` is enabled.
 
-An hour that the clock skips is the exception: a schedule that would run in it moves one hour earlier, and stays there. One with a [cron expression](schedules.md#schedule-cron) runs as soon as the clock goes forward, and goes back to its hour the day after. In an hour that the clock repeats, it runs twice.
+An hour that the clock skips is the exception: a schedule that would run in it moves earlier by the time that is skipped, usually one hour, and stays there. One with a [cron expression](schedules.md#schedule-cron) runs as soon as the clock goes forward, and goes back to its hour the day after. In an hour that the clock repeats, it runs twice.
 
 <a id="ack_failures"></a>
 ## ack_failures
